@@ -6,6 +6,7 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from iflasher.i18n import tr
 from iflasher.ipsw import version_tuple
 
 API = "https://api.ipsw.me/v4/device/{identifier}?type=ipsw"
@@ -54,7 +55,8 @@ def fetch_firmwares(product_type: str, timeout: float = 20) -> list[RemoteFirmwa
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.load(resp)
     except Exception as e:
-        raise CatalogError(f"Не удалось получить список прошивок (нет интернета?): {e}") from e
+        raise CatalogError(tr(f"Не удалось получить список прошивок (нет интернета?): {e}",
+                              f"Could not fetch the firmware list (no internet?): {e}")) from e
     return parse_device_response(data)
 
 

@@ -6,7 +6,7 @@ import json
 import plistlib
 from pathlib import Path
 
-from iflasher.battery import REPAIR_GUIDE, BatteryReport, Level, parse_battery
+from iflasher.battery import BatteryReport, Level, parse_battery, repair_guide
 
 ICONS = {Level.OK: "[OK]", Level.INFO: "[i] ", Level.WARNING: "[!] ", Level.PROBLEM: "[X] "}
 
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=cmd_battery)
 
     g = sub.add_parser("battery-guide", help="как убрать «Важное сообщение об аккумуляторе»")
-    g.set_defaults(func=lambda _a: print(REPAIR_GUIDE) or 0)
+    g.set_defaults(func=lambda _a: print(repair_guide()) or 0)
 
     bs = sub.add_parser("battery-save", help="сохранить данные старой батареи в файл (до замены)")
     bs.add_argument("file", help="куда сохранить, например battery.json")

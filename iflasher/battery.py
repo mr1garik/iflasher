@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Any, Optional
 
+from iflasher.i18n import tr
+
 # Порог, ниже которого iOS пишет «Рекомендуется обслуживание».
 SERVICE_HEALTH_THRESHOLD = 80
 # Apple: iPhone 14 и старше — 80% ёмкости после 500 циклов, iPhone 15 и новее — после 1000.
@@ -139,7 +141,8 @@ def parse_battery(ioreg: dict[str, Any], device_values: Optional[dict[str, Any]]
         report.health_source = "iOS (MaximumCapacityPercent)"
     elif report.design_capacity and report.full_charge_capacity:
         report.health_percent = round(report.full_charge_capacity / report.design_capacity * 100, 1)
-        report.health_source = "расчёт: фактическая / заводская ёмкость"
+        report.health_source = tr("расчёт: фактическая / заводская ёмкость",
+                                   "computed: full-charge / design capacity")
 
     report.findings = diagnose(report)
     return report
@@ -151,53 +154,71 @@ def diagnose(r: BatteryReport) -> list[Finding]:
     if r.battery_serial is None or set(r.battery_serial) <= {"0", "F", "f"}:
         findings.append(Finding(
             Level.PROBLEM,
-            "Серийный номер АКБ не читается",
-            "Контроллер аккумулятора не отдаёт серийный номер или отдаёт пустой. Так обычно бывает "
-            "с неоригинальной АКБ или с платой контроллера без прошивки. iOS в этом случае "
-            "показывает «Неизвестная деталь» и скрывает процент здоровья.",
+            tr("Серийный номер АКБ не читается", "Battery serial number cannot be read"),
+            tr("Контроллер аккумулятора не отдаёт серийный номер или отдаёт пустой. Так обычно бывает "
+               "с неоригинальной АКБ или с платой контроллера без прошивки. iOS в этом случае "
+               "показывает «Неизвестная деталь» и скрывает процент здоровья.",
+               "The battery controller returns no serial number, or an empty one. This usually happens "
+               "with a non-genuine battery or an unprogrammed controller board. In this case iOS shows "
+               "\u00abUnknown Part\u00bb and hides the health percentage."),
         ))
 
     if r.health_percent is not None:
         if r.health_percent > 105:
             findings.append(Finding(
                 Level.WARNING,
-                f"Подозрительное здоровье: {r.health_percent:.0f}%",
-                "Значение заметно больше 100%. Так бывает, когда в контроллере неоригинальной АКБ "
-                "прописана завышенная или чужая заводская ёмкость.",
+                tr(f"Подозрительное здоровье: {r.health_percent:.0f}%",
+                   f"Suspicious health: {r.health_percent:.0f}%"),
+                tr("Значение заметно больше 100%. Так бывает, когда в контроллере неоригинальной АКБ "
+                   "прописана завышенная или чужая заводская ёмкость.",
+                   "The value is well above 100%. This happens when a non-genuine battery's controller "
+                   "has an inflated or foreign design capacity written to it."),
             ))
         elif r.health_percent < SERVICE_HEALTH_THRESHOLD:
             findings.append(Finding(
                 Level.PROBLEM,
-                f"Износ: {r.health_percent:.0f}% (ниже {SERVICE_HEALTH_THRESHOLD}%)",
-                "Ёмкость ниже порога Apple. iOS показывает «Рекомендуется обслуживание» и может "
-                "ограничивать производительность. Нужна замена аккумулятора.",
+                tr(f"Износ: {r.health_percent:.0f}% (ниже {SERVICE_HEALTH_THRESHOLD}%)",
+                   f"Worn out: {r.health_percent:.0f}% (below {SERVICE_HEALTH_THRESHOLD}%)"),
+                tr("Ёмкость ниже порога Apple. iOS показывает «Рекомендуется обслуживание» и может "
+                   "ограничивать производительность. Нужна замена аккумулятора.",
+                   "Capacity is below Apple's threshold. iOS shows \u00abService Recommended\u00bb and may "
+                   "throttle performance. The battery needs to be replaced."),
             ))
         else:
-            findings.append(Finding(Level.OK, f"Здоровье: {r.health_percent:.0f}%", "В пределах нормы."))
+            findings.append(Finding(Level.OK, tr(f"Здоровье: {r.health_percent:.0f}%",
+                                                  f"Health: {r.health_percent:.0f}%"),
+                                    tr("В пределах нормы.", "Within normal range.")))
     else:
         findings.append(Finding(
-            Level.INFO, "Здоровье не определено",
-            "Устройство не отдало ни процент, ни заводскую и фактическую ёмкость.",
+            Level.INFO, tr("Здоровье не определено", "Health could not be determined"),
+            tr("Устройство не отдало ни процент, ни заводскую и фактическую ёмкость.",
+               "The device returned neither a percentage nor design and full-charge capacity."),
         ))
 
     limit = cycle_limit(r.product_type)
     if r.cycle_count is not None:
         if r.cycle_count == 0 and r.health_percent is not None and r.health_percent < 95:
             findings.append(Finding(
-                Level.WARNING, "0 циклов при заметном износе",
-                "Счётчик циклов, вероятно, сброшен программатором. Возможно, АКБ б/у.",
+                Level.WARNING, tr("0 циклов при заметном износе", "0 cycles despite noticeable wear"),
+                tr("Счётчик циклов, вероятно, сброшен программатором. Возможно, АКБ б/у.",
+                   "The cycle counter was probably reset with a programmer. The battery may be used."),
             ))
         elif r.cycle_count >= limit:
             findings.append(Finding(
-                Level.WARNING, f"Циклов: {r.cycle_count} (ресурс по Apple — {limit})",
-                "Аккумулятор выработал расчётный ресурс, скоро износ будет заметен.",
+                Level.WARNING, tr(f"Циклов: {r.cycle_count} (ресурс по Apple — {limit})",
+                                  f"Cycles: {r.cycle_count} (Apple's rated limit is {limit})"),
+                tr("Аккумулятор выработал расчётный ресурс, скоро износ будет заметен.",
+                   "The battery has reached its rated service life; wear will soon become noticeable."),
             ))
 
     if r.temperature_c is not None and r.temperature_c >= HOT_TEMPERATURE_C:
         findings.append(Finding(
-            Level.WARNING, f"Высокая температура: {r.temperature_c} °C",
-            "АКБ перегрета. Отключите зарядку и дайте ей остыть. Если нагрев повторяется в покое, "
-            "проверьте АКБ и цепь питания.",
+            Level.WARNING, tr(f"Высокая температура: {r.temperature_c} °C",
+                              f"High temperature: {r.temperature_c} °C"),
+            tr("АКБ перегрета. Отключите зарядку и дайте ей остыть. Если нагрев повторяется в покое, "
+               "проверьте АКБ и цепь питания.",
+               "The battery is overheating. Unplug the charger and let it cool. If it heats up again at "
+               "rest, check the battery and the power circuit."),
         ))
 
     return findings
@@ -246,8 +267,10 @@ def battery_profile(ioreg: dict[str, Any], report: "BatteryReport") -> dict[str,
         if value is not None:
             raw[key] = value.hex() if isinstance(value, (bytes, bytearray)) else value
     return {
-        "note": "Данные старой батареи для переноса программатором (JCID, i2C и т.п.). "
-                "Снято через USB, это только чтение.",
+        "note": tr("Данные старой батареи для переноса программатором (JCID, i2C и т.п.). "
+                   "Снято через USB, это только чтение.",
+                   "Old battery data for transfer with a programmer (JCID, i2C, etc.). "
+                   "Read over USB, read-only."),
         "device": {"name": report.device_name, "product_type": report.product_type,
                    "ios_version": report.ios_version},
         "battery": {
@@ -261,7 +284,7 @@ def battery_profile(ioreg: dict[str, Any], report: "BatteryReport") -> dict[str,
     }
 
 
-REPAIR_GUIDE = """\
+_REPAIR_GUIDE_RU = """\
 Как убрать сообщение «Важное сообщение об аккумуляторе» / «Неизвестная деталь»
 
 Программно, через USB, это сообщение не убрать — ни в этой программе, ни в 3uTools,
@@ -284,7 +307,30 @@ REPAIR_GUIDE = """\
    только замена аккумулятора.
 """
 
-REPLACEMENT_GUIDE = """\
+_REPAIR_GUIDE_EN = """\
+How to clear the "Important Battery Message" / "Unknown Part" notice
+
+This message cannot be removed in software over USB — not in this program, not in
+3uTools, not in any other tool. iOS shows it by comparing the battery controller's
+serial number with a record tied to the phone's logic board. The serial number and
+cycle count live in the battery chip, not in iOS, so they can only be rewritten with
+access to that chip.
+
+What actually works:
+
+1. Genuine Apple battery + Repair Assistant (iOS 18 and later):
+   Settings -> General -> About -> Parts and Service History
+   -> "Restart & Complete Repair". Requires internet. Works only with genuine Apple parts.
+2. Move the controller board (BMS) from the old genuine battery to the new cell.
+   The serial number stays "original" and the message disappears. Requires soldering
+   or spot welding.
+3. A battery programmer (JCID, i2C and similar) with a tag-on flex cable: rewrites the
+   serial number and wear data into the new battery's controller over the I2C bus.
+   It is a separate device that connects to the battery itself, not to the phone over USB.
+4. If the message is only about wear (health below 80%), only replacing the battery helps.
+"""
+
+_REPLACEMENT_GUIDE_RU = """\
 Замена батареи без сообщения «Неизвестная деталь» — порядок действий
 
 Через USB переписать чип батареи нельзя. Но программа помогает на тех шагах, где это
@@ -308,3 +354,35 @@ REPLACEMENT_GUIDE = """\
 6. Подключите телефон и нажмите «Проверить». Если серийник читается и показывается
    здоровье — привязка удалась, сообщения не будет.
 """
+
+_REPLACEMENT_GUIDE_EN = """\
+Replacing the battery without the "Unknown Part" message — step by step
+
+The battery chip cannot be rewritten over USB. But the program helps with the steps
+where it can, while a programmer does the actual soldering/writing. The order is:
+
+BEFORE the replacement (phone still has the old battery):
+1. Connect the phone and press "Save old battery data".
+   The program reads the serial number, cycles and capacities and saves them to a file.
+2. This data is needed so the new battery looks original to iOS.
+
+Replacement and data transfer (a programmer is required):
+3. Method A — board transfer: remove the controller board (BMS) from the old genuine
+   battery and move it to the new cell. The serial stays original, the message won't appear.
+4. Method B — programmer (JCID, i2C): using a tag-on flex, write the serial number and
+   the data from the saved file onto the new battery's controller. The message goes away.
+5. Method C — genuine Apple battery: install the original and finish pairing via
+   Repair Assistant (iOS 18+): Settings -> General -> About -> Parts and Service History.
+
+AFTER the replacement:
+6. Connect the phone and press "Check". If the serial reads and health is shown,
+   pairing succeeded and there will be no message.
+"""
+
+
+def repair_guide() -> str:
+    return tr(_REPAIR_GUIDE_RU, _REPAIR_GUIDE_EN)
+
+
+def replacement_guide() -> str:
+    return tr(_REPLACEMENT_GUIDE_RU, _REPLACEMENT_GUIDE_EN)

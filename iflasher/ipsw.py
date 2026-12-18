@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional
 
+from iflasher.i18n import tr
+
 
 class IpswError(Exception):
     pass
@@ -58,12 +60,15 @@ def inspect_ipsw(path: str | Path) -> IpswInfo:
             try:
                 manifest = plistlib.loads(zf.read("BuildManifest.plist"))
             except KeyError:
-                raise IpswError(f"{path.name}: внутри нет BuildManifest.plist — это не прошивка iOS")
+                raise IpswError(tr(f"{path.name}: внутри нет BuildManifest.plist — это не прошивка iOS",
+                                   f"{path.name}: no BuildManifest.plist inside — this is not iOS firmware"))
             entries = {i.filename: i for i in zf.infolist()}
     except zipfile.BadZipFile:
-        raise IpswError(f"{path.name}: файл повреждён или не докачан (не zip-архив)")
+        raise IpswError(tr(f"{path.name}: файл повреждён или не докачан (не zip-архив)",
+                           f"{path.name}: file is corrupted or not fully downloaded (not a zip archive)"))
     except OSError as e:
-        raise IpswError(f"{path.name}: не удалось прочитать файл ({e})")
+        raise IpswError(tr(f"{path.name}: не удалось прочитать файл ({e})",
+                           f"{path.name}: could not read the file ({e})"))
 
     identities = manifest.get("BuildIdentities") or []
     behaviors = {(bi.get("Info") or {}).get("RestoreBehavior") for bi in identities}
@@ -89,9 +94,11 @@ def inspect_ipsw(path: str | Path) -> IpswInfo:
             break
 
     if not info.product_types:
-        info.warnings.append("В манифесте не указаны модели устройств")
+        info.warnings.append(tr("В манифесте не указаны модели устройств",
+                                "The manifest lists no device models"))
     if info.os_path is None:
-        info.warnings.append("Системный образ не найден в архиве — файл может быть неполным")
+        info.warnings.append(tr("Системный образ не найден в архиве — файл может быть неполным",
+                                "OS image not found in the archive — the file may be incomplete"))
     return info
 
 
@@ -99,7 +106,8 @@ def scan_library(folder: str | Path, recursive: bool = True) -> tuple[list[IpswI
     """Возвращает (найденные прошивки, ошибки по отдельным файлам)."""
     folder = Path(folder)
     if not folder.is_dir():
-        raise IpswError(f"Папка не найдена: {folder} (внешний диск отключён?)")
+        raise IpswError(tr(f"Папка не найдена: {folder} (внешний диск отключён?)",
+                           f"Folder not found: {folder} (external drive disconnected?)"))
     pattern = "**/*.ipsw" if recursive else "*.ipsw"
     found: list[IpswInfo] = []
     errors: list[str] = []

@@ -1,5 +1,8 @@
 """Графический интерфейс: плотная раскладка в духе 3uTools — верхние вкладки,
-панель устройства и таблицы. На CustomTkinter, лёгкий для слабых ПК."""
+панель устройства и таблицы. На CustomTkinter, лёгкий для слабых ПК.
+
+Двуязычный (RU/EN): строки обёрнуты в tr("рус", "eng"); при смене языка
+интерфейс пересобирается заново."""
 from __future__ import annotations
 
 import json
@@ -13,18 +16,22 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 from iflasher import __version__
-from iflasher.battery import (REPAIR_GUIDE, REPLACEMENT_GUIDE, BatteryReport, Level, PairingState,
-                              battery_profile, pairing_state)
+from iflasher.battery import (BatteryReport, Level, PairingState, battery_profile, pairing_state,
+                              repair_guide, replacement_guide)
+from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
 from iflasher.models import model_name
-from iflasher.restore import (DFU_GUIDE, DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, enter_recovery, exit_recovery, is_cached, list_devices,
-                              preflight, run_flash, run_multi_flash)
+from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
+                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
+                              list_devices, preflight, run_flash, run_multi_flash)
 from iflasher.storage import human_size, library_warnings
 
 CONFIG = Path.home() / ".iflasher.json"
 
-ABOUT_TEXT = f"""\
+
+def about_text() -> str:
+    return tr(
+        f"""\
 iFlasher {__version__}
 
 Утилита для обслуживания iPhone: прошивка iOS (обновление с сохранением данных и
@@ -39,7 +46,25 @@ iPhone и iOS — товарные знаки Apple Inc.
 
 Другие проекты:
   • (укажите здесь названия и ссылки на ваши другие проекты)
-"""
+""",
+        f"""\
+iFlasher {__version__}
+
+A utility for iPhone servicing: iOS flashing (update keeping data and restore with
+erase), flashing several phones at once, Recovery/DFU, battery diagnostics and
+replacement. For Windows and Mac.
+
+Flashing is performed by the open-source libimobiledevice tools
+(idevicerestore, irecovery).
+
+iFlasher is an independent project, not affiliated with Apple Inc.
+iPhone and iOS are trademarks of Apple Inc.
+
+Other projects:
+  • (list the names and links to your other projects here)
+""",
+    )
+
 
 # ---------- оформление: простой чёрно-белый, (светлая тема, тёмная тема) ----------
 BG = ("#FAFAFA", "#121212")
@@ -98,7 +123,11 @@ class Background:
     def _poll(self) -> None:
         try:
             while True:
-                self.q.get_nowait()()
+                cb = self.q.get_nowait()
+                try:
+                    cb()
+                except tk.TclError:
+                    pass  # виджет мог быть уничтожен при смене языка
         except queue.Empty:
             pass
         self.root.after(100, self._poll)
@@ -111,7 +140,7 @@ class Background:
             try:
                 result = work()
             except Exception as e:  # noqa: BLE001
-                self.ui(fail or (lambda err: messagebox.showerror("Ошибка", str(err))), e)
+                self.ui(fail or (lambda err: messagebox.showerror(tr("Ошибка", "Error"), str(err))), e)
             else:
                 self.ui(done, result)
 
@@ -167,7 +196,7 @@ class InfoDialog(ctk.CTkToplevel):
         box.pack(fill="both", expand=True, padx=20)
         box.insert("1.0", text)
         box.configure(state="disabled")
-        primary_button(self, "Понятно", self.destroy, width=140).pack(anchor="e", padx=20, pady=16)
+        primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(anchor="e", padx=20, pady=16)
         self.after(50, self.grab_set)
 
 
@@ -229,11 +258,16 @@ class PhoneVisual(ctk.CTkCanvas):
         self.draw()
 
     def draw(self) -> None:
+        if not self.winfo_exists():  # холст мог быть уничтожен (смена языка/темы)
+            return
         i = 0 if ctk.get_appearance_mode() == "Light" else 1
         s = self._scale()
         W, H = int(self.base_w * s), int(self.base_h * s)
         c = self
-        c.delete("all")
+        try:
+            c.delete("all")
+        except tk.TclError:
+            return
         c.configure(width=W, height=H, bg=ACCENT_SOFT[i])
         frame = TEXT[i] if self.connected else MUTED[i]
         screen = ("#F3F3F5", "#0E0E0E")[i]
@@ -253,7 +287,7 @@ class PhoneVisual(ctk.CTkCanvas):
         else:
             _round_rect(c, cx - int(26 * s), m, cx + int(26 * s), m + pad + int(13 * s),
                         int(9 * s), fill=frame)  # чёлка
-        name = model_name(self.product) if self.connected else "Нет устройства"
+        name = model_name(self.product) if self.connected else tr("Нет устройства", "No device")
         c.create_text(cx, H // 2 - int(8 * s), text=name, fill=on_screen,
                       font=("", max(9, int(11 * s)), "bold"), width=W - int(30 * s), justify="center")
         if self.connected and self.title:
@@ -328,8 +362,9 @@ class DevicePage(ctk.CTkFrame):
         self.quick = ctk.CTkFrame(left, fg_color="transparent")
         self.quick.grid(row=5, column=0, sticky="ew", padx=14, pady=(6, 14))
         self.quick.grid_columnconfigure(0, weight=1)
-        primary_button(self.quick, "Прошить", lambda: app.show_page("fw")).grid(row=0, column=0, sticky="ew", pady=3)
-        secondary_button(self.quick, "Аккумулятор", lambda: app.show_page("battery")).grid(
+        primary_button(self.quick, tr("Прошить", "Flash"), lambda: app.show_page("fw")).grid(
+            row=0, column=0, sticky="ew", pady=3)
+        secondary_button(self.quick, tr("Аккумулятор", "Battery"), lambda: app.show_page("battery")).grid(
             row=1, column=0, sticky="ew", pady=3)
         left.configure(width=280)
         left.grid_propagate(False)
@@ -338,9 +373,10 @@ class DevicePage(ctk.CTkFrame):
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
-        self.info = KVTable(right, "Информация об устройстве")
+        self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
         self.info.grid(row=0, column=0, sticky="new")
-        self.hint = ctk.CTkLabel(right, text="Подключите iPhone кабелем и нажмите «Обновить» вверху.",
+        self.hint = ctk.CTkLabel(right, text=tr("Подключите iPhone кабелем и нажмите «Обновить» вверху.",
+                                                "Connect the iPhone with a cable and press \u00abRefresh\u00bb above."),
                                  font=font(12), text_color=MUTED, anchor="w")
         self.hint.grid(row=1, column=0, sticky="w", pady=10)
 
@@ -349,55 +385,65 @@ class DevicePage(ctk.CTkFrame):
             w.destroy()
         if not d:
             self.phone.render(None, "", connected=False)
-            self.name.configure(text="Нет устройства")
+            self.name.configure(text=tr("Нет устройства", "No device"))
             self.model.configure(text="")
             self.info.set_rows([])
             self.storage.grid_remove()
-            self.hint.configure(text="iPhone не найден. Разблокируйте телефон, нажмите «Доверять». "
-                                     "На Windows нужна программа Apple Devices или iTunes.")
+            self.hint.configure(text=tr("iPhone не найден. Разблокируйте телефон, нажмите «Доверять». "
+                                        "На Windows нужна программа Apple Devices или iTunes.",
+                                        "iPhone not found. Unlock the phone and tap \u00abTrust\u00bb. "
+                                        "On Windows you need Apple Devices or iTunes."))
             return
         self.phone.render(d.product_type, f"iOS {d.ios_version}" if d.ios_version else "", connected=True)
         self.name.configure(text=d.name or model_name(d.product_type))
         self.model.configure(text=model_name(d.product_type))
-        Badge(self.badges, "Обычный режим" if d.mode == "Normal" else f"Режим {d.mode}",
+        Badge(self.badges, tr("Обычный режим", "Normal mode") if d.mode == "Normal"
+              else tr(f"Режим {d.mode}", f"{d.mode} mode"),
               "ok" if d.mode == "Normal" else "warn").pack(side="left", padx=3)
         if d.battery_level is not None:
-            Badge(self.badges, f"Заряд {d.battery_level}%", "ok" if d.battery_level >= 30 else "bad").pack(
-                side="left", padx=3)
+            Badge(self.badges, tr(f"Заряд {d.battery_level}%", f"Battery {d.battery_level}%"),
+                  "ok" if d.battery_level >= 30 else "bad").pack(side="left", padx=3)
         self.hint.configure(text="")
         # полоса памяти
         if d.disk_capacity and d.disk_available is not None:
             used = d.disk_capacity - d.disk_available
             self.storage_bar.set(max(0.0, min(1.0, used / d.disk_capacity)))
-            self.storage_lbl.configure(text="Память iPhone")
-            self.storage_sub.configure(text=f"Занято {human_size(used)} · свободно {human_size(d.disk_available)} "
-                                            f"из {human_size(d.disk_capacity)}")
+            self.storage_lbl.configure(text=tr("Память iPhone", "iPhone storage"))
+            self.storage_sub.configure(text=tr(
+                f"Занято {human_size(used)} · свободно {human_size(d.disk_available)} из {human_size(d.disk_capacity)}",
+                f"Used {human_size(used)} · free {human_size(d.disk_available)} of {human_size(d.disk_capacity)}"))
             self.storage.grid()
         else:
             self.storage.grid_remove()
         disk = human_size(d.disk_capacity) if d.disk_capacity else "—"
-        activation = {"Activated": "Активирован", "Unactivated": "Не активирован"}.get(d.activation, d.activation or "—")
+        activation = {"Activated": tr("Активирован", "Activated"),
+                      "Unactivated": tr("Не активирован", "Not activated")}.get(d.activation, d.activation or "—")
         self.info.set_rows([
-            ("Модель", model_name(d.product_type)),
-            ("Идентификатор", d.product_type or "—"),
-            ("Номер модели", d.model_number or "—"),
+            (tr("Модель", "Model"), model_name(d.product_type)),
+            (tr("Идентификатор", "Identifier"), d.product_type or "—"),
+            (tr("Номер модели", "Model number"), d.model_number or "—"),
             ("iOS", d.ios_version or "—"),
-            ("Сборка", d.build or "—"),
-            ("Режим", d.mode),
-            ("Активация", activation),
-            ("Серийный номер", d.serial or "—"),
+            (tr("Сборка", "Build"), d.build or "—"),
+            (tr("Режим", "Mode"), d.mode),
+            (tr("Активация", "Activation"), activation),
+            (tr("Серийный номер", "Serial number"), d.serial or "—"),
             ("ECID", d.ecid_hex or "—"),
-            ("Регион", d.region or "—"),
-            ("Накопитель", disk),
-            ("Свободно", human_size(d.disk_available) if d.disk_available is not None else "—"),
+            (tr("Регион", "Region"), d.region or "—"),
+            (tr("Накопитель", "Storage"), disk),
+            (tr("Свободно", "Free"), human_size(d.disk_available) if d.disk_available is not None else "—"),
             ("UDID", d.udid or "—"),
-            ("Заряд", f"{d.battery_level}%" if d.battery_level is not None else "—"),
+            (tr("Заряд", "Battery"), f"{d.battery_level}%" if d.battery_level is not None else "—"),
         ])
 
 
 # ---------- страница «Прошивка» (таблица) ----------
 
-TABLE_COLS = [("Версия", 90), ("Сборка", 90), ("Размер", 80), ("Модели", 0), ("Статус", 170)]
+TABLE_COL_WIDTHS = [90, 90, 80, 0, 170]
+
+
+def _col_titles() -> list[str]:
+    return [tr("Версия", "Version"), tr("Сборка", "Build"), tr("Размер", "Size"),
+            tr("Модели", "Models"), tr("Статус", "Status")]
 
 
 class FirmwarePage(ctk.CTkFrame):
@@ -423,25 +469,29 @@ class FirmwarePage(ctk.CTkFrame):
         badge.grid_propagate(False)
         ctk.CTkLabel(badge, text="+", font=font(26, True), text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46,
                                                                                           anchor="center")
-        ctk.CTkLabel(add, text="Добавить прошивку", font=font(16, True), text_color=TEXT, anchor="w").grid(
-            row=0, column=1, sticky="sw", pady=(16, 0))
-        ctk.CTkLabel(add, text="Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
+        ctk.CTkLabel(add, text=tr("Добавить прошивку", "Add firmware"), font=font(16, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
+        ctk.CTkLabel(add, text=tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
+                                  "Choose your own .ipsw file on the computer, or download the latest iOS "
+                                  "for the phone."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="nw", pady=(2, 16))
         actions = ctk.CTkFrame(add, fg_color="transparent")
         actions.grid(row=0, column=2, rowspan=2, padx=16)
-        primary_button(actions, "Выбрать файл .ipsw", self.open_file, width=180).pack(side="left", padx=4)
-        secondary_button(actions, "Скачать новейшую", self.download_latest, width=170).pack(side="left", padx=4)
+        primary_button(actions, tr("Выбрать файл .ipsw", "Choose .ipsw file"), self.open_file, width=180).pack(
+            side="left", padx=4)
+        secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=170).pack(
+            side="left", padx=4)
 
         # панель над таблицей
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(bar, text="Доступные прошивки", font=font(15, True), text_color=TEXT).grid(
-            row=0, column=0, sticky="w")
+        ctk.CTkLabel(bar, text=tr("Доступные прошивки", "Available firmware"), font=font(15, True),
+                     text_color=TEXT).grid(row=0, column=0, sticky="w")
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
         self.folder_lbl.grid(row=0, column=1, sticky="e", padx=8)
-        link_button(bar, "Папка с прошивками", self.choose_folder).grid(row=0, column=2)
-        link_button(bar, "Обновить список", self.scan).grid(row=0, column=3)
+        link_button(bar, tr("Папка с прошивками", "Firmware folder"), self.choose_folder).grid(row=0, column=2)
+        link_button(bar, tr("Обновить список", "Refresh list"), self.scan).grid(row=0, column=3)
 
         # таблица
         table = Card(self)
@@ -450,7 +500,7 @@ class FirmwarePage(ctk.CTkFrame):
         table.grid_rowconfigure(1, weight=1)
         header = ctk.CTkFrame(table, fg_color="transparent", height=30)
         header.grid(row=0, column=0, sticky="ew", padx=4, pady=(6, 0))
-        for i, (title, w) in enumerate(TABLE_COLS):
+        for i, (title, w) in enumerate(zip(_col_titles(), TABLE_COL_WIDTHS)):
             header.grid_columnconfigure(i, weight=1 if w == 0 else 0, minsize=w)
             ctk.CTkLabel(header, text=title, font=font(11, True), text_color=MUTED, anchor="w").grid(
                 row=0, column=i, sticky="w", padx=10)
@@ -464,18 +514,19 @@ class FirmwarePage(ctk.CTkFrame):
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(0, weight=1)
-        self.update_btn = primary_button(act, "Обновить iOS — данные сохранятся", lambda: self.flash(Mode.UPDATE))
+        self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
+                                          lambda: self.flash(Mode.UPDATE))
         self.update_btn.grid(row=0, column=0, sticky="ew")
-        self.erase_btn = secondary_button(act, "Восстановить со сбросом", lambda: self.flash(Mode.ERASE),
-                                          danger=True, width=210)
+        self.erase_btn = secondary_button(act, tr("Восстановить со сбросом", "Restore with erase"),
+                                          lambda: self.flash(Mode.ERASE), danger=True, width=210)
         self.erase_btn.grid(row=0, column=1, padx=(8, 0))
         row2 = ctk.CTkFrame(self, fg_color="transparent")
         row2.grid(row=4, column=0, sticky="ew", pady=(4, 0))
-        link_button(row2, "Войти в Recovery", self.do_enter_recovery).pack(side="left")
-        link_button(row2, "Выйти из Recovery", self.do_exit_recovery).pack(side="left")
-        link_button(row2, "DFU", lambda: InfoDialog(self, "Режим DFU", DFU_GUIDE)).pack(side="left")
+        link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
+        link_button(row2, tr("Выйти из Recovery", "Exit Recovery"), self.do_exit_recovery).pack(side="left")
+        link_button(row2, "DFU", lambda: InfoDialog(self, tr("Режим DFU", "DFU mode"), dfu_guide())).pack(side="left")
         self.fast_var = ctk.BooleanVar(value=bool(self.cfg.get("fast_mode", False)))
-        ctk.CTkCheckBox(row2, text="Быстрый режим", variable=self.fast_var, command=self.toggle_fast,
+        ctk.CTkCheckBox(row2, text=tr("Быстрый режим", "Fast mode"), variable=self.fast_var, command=self.toggle_fast,
                         font=font(12), checkbox_width=18, checkbox_height=18, corner_radius=4,
                         fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT).pack(side="right")
         self.status = ctk.CTkLabel(self, text="", font=font(11), text_color=MUTED, anchor="w")
@@ -494,9 +545,9 @@ class FirmwarePage(ctk.CTkFrame):
         self.prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=10)
         pb = ctk.CTkFrame(self.prog, fg_color="transparent")
         pb.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
-        self.log_btn = link_button(pb, "Подробности ▾", self.toggle_log)
+        self.log_btn = link_button(pb, tr("Подробности ▾", "Details ▾"), self.toggle_log)
         self.log_btn.pack(side="left")
-        self.cancel_btn = link_button(pb, "Отмена", self.request_cancel)
+        self.cancel_btn = link_button(pb, tr("Отмена", "Cancel"), self.request_cancel)
         self.cancel_btn.pack(side="right")
         self.log = ctk.CTkTextbox(self.prog, height=130, font=mono(11), fg_color=BG, corner_radius=8,
                                   state="disabled")
@@ -510,7 +561,7 @@ class FirmwarePage(ctk.CTkFrame):
     # --- служебное ---
     def set_folder_label(self, folder: str) -> None:
         if not folder:
-            self.folder_lbl.configure(text="папка не выбрана")
+            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"))
         else:
             self.folder_lbl.configure(text=folder if len(folder) <= 42 else "…" + folder[-41:])
 
@@ -533,10 +584,10 @@ class FirmwarePage(ctk.CTkFrame):
         self.log_visible = not self.log_visible
         if self.log_visible:
             self.log.grid(row=4, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
-            self.log_btn.configure(text="Скрыть ▴")
+            self.log_btn.configure(text=tr("Скрыть ▴", "Hide ▴"))
         else:
             self.log.grid_remove()
-            self.log_btn.configure(text="Подробности ▾")
+            self.log_btn.configure(text=tr("Подробности ▾", "Details ▾"))
 
     def set_busy(self, busy: bool, title: str = "") -> None:
         self.busy = busy
@@ -556,8 +607,11 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog.grid_remove()
 
     def request_cancel(self) -> None:
-        if messagebox.askyesno("Отмена", "Прервать? Если запись уже началась, телефон останется в режиме "
-                                         "Recovery и прошивку нужно будет повторить."):
+        if messagebox.askyesno(tr("Отмена", "Cancel"),
+                               tr("Прервать? Если запись уже началась, телефон останется в режиме "
+                                  "Recovery и прошивку нужно будет повторить.",
+                                  "Abort? If writing has already started, the phone will stay in "
+                                  "Recovery mode and flashing will have to be repeated.")):
             self.cancel_requested = True
 
     # --- устройство (обновляется из App) ---
@@ -570,29 +624,34 @@ class FirmwarePage(ctk.CTkFrame):
 
     # --- ручной выбор одного файла ---
     def open_file(self) -> None:
-        path = filedialog.askopenfilename(title="Выберите файл прошивки", filetypes=[("Прошивка iOS", "*.ipsw")])
+        path = filedialog.askopenfilename(title=tr("Выберите файл прошивки", "Choose a firmware file"),
+                                          filetypes=[(tr("Прошивка iOS", "iOS firmware"), "*.ipsw")])
         if not path:
             return
         try:
             fw = inspect_ipsw(path)
         except IpswError as e:
-            messagebox.showerror("Файл прошивки", str(e))
+            messagebox.showerror(tr("Файл прошивки", "Firmware file"), str(e))
             return
         d = self.app.device
         if d and d.product_type and not fw.fits(d.product_type):
-            if not messagebox.askyesno("Другая модель", f"Эта прошивка для {', '.join(fw.product_types)}, "
-                    f"а подключён {d.product_type}. Всё равно добавить?"):
+            if not messagebox.askyesno(tr("Другая модель", "Different model"),
+                                       tr(f"Эта прошивка для {', '.join(fw.product_types)}, "
+                                          f"а подключён {d.product_type}. Всё равно добавить?",
+                                          f"This firmware is for {', '.join(fw.product_types)}, "
+                                          f"but {d.product_type} is connected. Add it anyway?")):
                 return
         self.manual = [f for f in self.manual if f.path != fw.path] + [fw]
         self.render_list()
         for row in self.rows:
             if getattr(row, "fw", None) is fw:
                 self.select_row(row, fw)
-        self.status.configure(text=f"Добавлен файл: {fw.path.name} (iOS {fw.version})")
+        self.status.configure(text=tr(f"Добавлен файл: {fw.path.name} (iOS {fw.version})",
+                                      f"Added file: {fw.path.name} (iOS {fw.version})"))
 
     # --- библиотека ---
     def choose_folder(self) -> None:
-        folder = filedialog.askdirectory(title="Папка с прошивками .ipsw")
+        folder = filedialog.askdirectory(title=tr("Папка с прошивками .ipsw", "Folder with .ipsw firmware"))
         if folder:
             self.cfg["library"] = folder
             save_config(self.cfg)
@@ -604,7 +663,7 @@ class FirmwarePage(ctk.CTkFrame):
         if not folder:
             self.choose_folder()
             return
-        self.status.configure(text="Поиск прошивок…")
+        self.status.configure(text=tr("Поиск прошивок…", "Searching for firmware…"))
 
         def work():
             items, errors = scan_library(folder)
@@ -613,7 +672,8 @@ class FirmwarePage(ctk.CTkFrame):
         def done(res):
             self.library, errors, warns = res
             self.show_banner("\n".join(warns + errors))
-            self.status.configure(text=f"В папке прошивок: {len(self.library)}")
+            self.status.configure(text=tr(f"В папке прошивок: {len(self.library)}",
+                                          f"Firmware in folder: {len(self.library)}"))
             self.render_list()
 
         self.bg.run(work, done, lambda e: (self.status.configure(text=""), self.show_banner(str(e))))
@@ -638,13 +698,16 @@ class FirmwarePage(ctk.CTkFrame):
         if not items:
             empty = ctk.CTkFrame(self.list, fg_color="transparent")
             empty.grid(row=0, column=0, pady=30)
-            ctk.CTkLabel(empty, text="Подходящих прошивок нет", font=font(14, True), text_color=TEXT).pack()
-            hint = ("Выберите папку с .ipsw (можно на внешнем диске)."
-                    if not self.cfg.get("library") else "Скачайте новейшую iOS для этого iPhone.")
+            ctk.CTkLabel(empty, text=tr("Подходящих прошивок нет", "No matching firmware"),
+                         font=font(14, True), text_color=TEXT).pack()
+            hint = (tr("Выберите папку с .ipsw (можно на внешнем диске).",
+                       "Choose a folder with .ipsw files (an external drive is fine).")
+                    if not self.cfg.get("library")
+                    else tr("Скачайте новейшую iOS для этого iPhone.", "Download the latest iOS for this iPhone."))
             ctk.CTkLabel(empty, text=hint, font=font(12), text_color=MUTED).pack(pady=(4, 12))
-            (primary_button(empty, "Выбрать папку", self.choose_folder, width=180)
+            (primary_button(empty, tr("Выбрать папку", "Choose folder"), self.choose_folder, width=180)
              if not self.cfg.get("library") else
-             primary_button(empty, "Скачать новейшую", self.download_latest, width=200)).pack()
+             primary_button(empty, tr("Скачать новейшую", "Download latest"), self.download_latest, width=200)).pack()
             self.selected = None
             return
         newest = next((f for f in items if signed and f.build in signed), None)
@@ -660,7 +723,7 @@ class FirmwarePage(ctk.CTkFrame):
         models = sorted({model_name(t) for t in fw.product_types})
         models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
         cells = [f"iOS {fw.version}", fw.build, human_size(fw.size), models_text, ""]
-        for i, (text, (_, w)) in enumerate(zip(cells, TABLE_COLS)):
+        for i, (text, w) in enumerate(zip(cells, TABLE_COL_WIDTHS)):
             row.grid_columnconfigure(i, weight=1 if w == 0 else 0, minsize=w)
             if i == 4:
                 status = ctk.CTkFrame(row, fg_color="transparent")
@@ -668,13 +731,13 @@ class FirmwarePage(ctk.CTkFrame):
                 if is_cached(fw):
                     Badge(status, "⚡", "ok").pack(side="left", padx=1)
                 if newest:
-                    Badge(status, "Новейшая", "accent").pack(side="left", padx=1)
+                    Badge(status, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=1)
                 if signed is None:
-                    Badge(status, "подпись ?", "info").pack(side="left", padx=1)
+                    Badge(status, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=1)
                 elif signed:
-                    Badge(status, "✓ можно", "ok").pack(side="left", padx=1)
+                    Badge(status, tr("✓ можно", "✓ OK"), "ok").pack(side="left", padx=1)
                 else:
-                    Badge(status, "не подписана", "bad").pack(side="left", padx=1)
+                    Badge(status, tr("не подписана", "not signed"), "bad").pack(side="left", padx=1)
             else:
                 bold = i == 0
                 ctk.CTkLabel(row, text=text, font=font(12, bold), text_color=TEXT if bold else MUTED,
@@ -696,51 +759,61 @@ class FirmwarePage(ctk.CTkFrame):
             return
         d = self.app.device
         if not d or not d.product_type:
-            messagebox.showinfo("Скачать", "Сначала подключите iPhone.")
+            messagebox.showinfo(tr("Скачать", "Download"), tr("Сначала подключите iPhone.",
+                                                              "Connect an iPhone first."))
             return
         folder = self.cfg.get("library", "")
         if not folder:
-            messagebox.showinfo("Скачать", "Сначала выберите папку для прошивок.")
+            messagebox.showinfo(tr("Скачать", "Download"), tr("Сначала выберите папку для прошивок.",
+                                                              "Choose a firmware folder first."))
             return
         warns = library_warnings(folder, need_write=True)
         if warns:
-            messagebox.showerror("Папка", "\n".join(warns))
+            messagebox.showerror(tr("Папка", "Folder"), "\n".join(warns))
             return
         from iflasher.catalog import latest_signed
 
         fw = latest_signed(self.app.remote)
         if not fw:
-            messagebox.showerror("Скачать", "Нет данных о прошивках. Проверьте интернет.")
+            messagebox.showerror(tr("Скачать", "Download"), tr("Нет данных о прошивках. Проверьте интернет.",
+                                                               "No firmware data. Check your internet."))
             return
         if any(i.build == fw.build and i.fits(d.product_type) for i in self.library):
-            messagebox.showinfo("Скачать", f"iOS {fw.version} уже есть в папке.")
+            messagebox.showinfo(tr("Скачать", "Download"), tr(f"iOS {fw.version} уже есть в папке.",
+                                                              f"iOS {fw.version} is already in the folder."))
             return
         dest = Path(folder) / fw.file_name
-        if not messagebox.askyesno("Скачать", f"Скачать iOS {fw.version} ({human_size(fw.size)})?\n\nВ папку: {folder}"):
+        if not messagebox.askyesno(tr("Скачать", "Download"),
+                                   tr(f"Скачать iOS {fw.version} ({human_size(fw.size)})?\n\nВ папку: {folder}",
+                                      f"Download iOS {fw.version} ({human_size(fw.size)})?\n\nTo folder: {folder}")):
             return
-        self.set_busy(True, f"Скачивание iOS {fw.version}")
+        self.set_busy(True, tr(f"Скачивание iOS {fw.version}", f"Downloading iOS {fw.version}"))
         from iflasher.download import download, verify
 
         def prog(what):
             return lambda done, total: self.bg.ui(self._show_bytes, what, done, total)
 
         def work():
-            path = download(fw.url, dest, fw.size, prog("Скачано"), lambda: self.cancel_requested)
-            self.bg.ui(self.prog_title.configure, {"text": "Проверка файла"})
-            ok = verify(path, fw.sha1, fw.sha256, prog("Проверено"), lambda: self.cancel_requested)
+            path = download(fw.url, dest, fw.size, prog(tr("Скачано", "Downloaded")),
+                            lambda: self.cancel_requested)
+            self.bg.ui(self.prog_title.configure, {"text": tr("Проверка файла", "Verifying file")})
+            ok = verify(path, fw.sha1, fw.sha256, prog(tr("Проверено", "Verified")), lambda: self.cancel_requested)
             if ok is False:
                 path.unlink(missing_ok=True)
-                raise RuntimeError("Файл скачался с ошибкой и удалён. Скачайте снова.")
+                raise RuntimeError(tr("Файл скачался с ошибкой и удалён. Скачайте снова.",
+                                      "The file downloaded with an error and was deleted. Download again."))
             return path
 
         def done(path):
             self.set_busy(False)
-            self.status.configure(text=f"Скачано: {path.name}")
+            self.status.configure(text=tr(f"Скачано: {path.name}", f"Downloaded: {path.name}"))
             self.scan()
 
         def fail(e):
             self.set_busy(False)
-            messagebox.showerror("Скачивание", str(e) or "Отменено. Часть сохранена — можно продолжить.")
+            messagebox.showerror(tr("Скачивание", "Download"),
+                                 str(e) or tr("Отменено. Часть сохранена — можно продолжить.",
+                                              "Cancelled. The downloaded part is saved — you can resume."))
 
         self.bg.run(work, done, fail)
 
@@ -748,7 +821,7 @@ class FirmwarePage(ctk.CTkFrame):
         if total:
             self.prog_bar.set(done / total)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
-            self.prog_sub.configure(text=f"{what} {human_size(done)} из {human_size(total)}")
+            self.prog_sub.configure(text=f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}")
 
     # --- прошивка ---
     def flash(self, mode: Mode) -> None:
@@ -756,27 +829,33 @@ class FirmwarePage(ctk.CTkFrame):
             return
         d = self.app.device
         if not d:
-            messagebox.showinfo("Прошивка", "Сначала подключите iPhone.")
+            messagebox.showinfo(tr("Прошивка", "Flashing"), tr("Сначала подключите iPhone.",
+                                                               "Connect an iPhone first."))
             return
         fw = self.selected
         if not fw:
-            messagebox.showinfo("Прошивка", "Нет подходящей прошивки. Скачайте новейшую.")
+            messagebox.showinfo(tr("Прошивка", "Flashing"), tr("Нет подходящей прошивки. Скачайте новейшую.",
+                                                               "No suitable firmware. Download the latest."))
             return
         cache = choose_cache_dir(fw)
         check = preflight(d, fw, mode, cache, self.app.signed)
         if not check.ok:
-            messagebox.showerror("Нельзя начать", "\n\n".join(check.errors))
+            messagebox.showerror(tr("Нельзя начать", "Cannot start"), "\n\n".join(check.errors))
             return
-        title = "Обновление iOS" if mode is Mode.UPDATE else "Восстановление со сбросом"
-        text = f"{title} до iOS {fw.version}.\n\n" + "\n\n".join(check.warnings) + \
-               "\n\nНе отключайте телефон и не выключайте компьютер до конца. Начать?"
+        title = tr("Обновление iOS", "iOS update") if mode is Mode.UPDATE \
+            else tr("Восстановление со сбросом", "Restore with erase")
+        text = tr(f"{title} до iOS {fw.version}.\n\n", f"{title} to iOS {fw.version}.\n\n") \
+            + "\n\n".join(check.warnings) \
+            + tr("\n\nНе отключайте телефон и не выключайте компьютер до конца. Начать?",
+                 "\n\nDo not disconnect the phone or turn off the computer until it finishes. Start?")
         if not messagebox.askyesno(title, text, icon="warning"):
             return
-        if mode is Mode.ERASE and not messagebox.askyesno("Подтверждение", "Точно стереть ВСЕ данные?",
-                                                          icon="warning"):
+        if mode is Mode.ERASE and not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
+                                                          tr("Точно стереть ВСЕ данные?",
+                                                             "Really erase ALL data?"), icon="warning"):
             return
-        self.set_busy(True, f"{title} до iOS {fw.version}")
-        self.prog_sub.configure(text="Обычно занимает 10–30 минут")
+        self.set_busy(True, tr(f"{title} до iOS {fw.version}", f"{title} to iOS {fw.version}"))
+        self.prog_sub.configure(text=tr("Обычно занимает 10–30 минут", "Usually takes 10–30 minutes"))
         keep = self.fast_var.get()
 
         def work():
@@ -786,14 +865,15 @@ class FirmwarePage(ctk.CTkFrame):
 
         def done(_):
             self.set_busy(False)
-            self.status.configure(text="Готово! Телефон перезагружается.")
+            self.status.configure(text=tr("Готово! Телефон перезагружается.", "Done! The phone is restarting."))
             self.render_list()
-            messagebox.showinfo("Готово", "Прошивка завершена. Дождитесь включения телефона.")
+            messagebox.showinfo(tr("Готово", "Done"), tr("Прошивка завершена. Дождитесь включения телефона.",
+                                                         "Flashing complete. Wait for the phone to turn on."))
 
         def fail(e):
             self.set_busy(False)
-            self.status.configure(text="Прошивка завершилась с ошибкой")
-            messagebox.showerror("Ошибка", str(e))
+            self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
+            messagebox.showerror(tr("Ошибка", "Error"), str(e))
 
         self.bg.run(work, done, fail)
 
@@ -807,22 +887,29 @@ class FirmwarePage(ctk.CTkFrame):
         self.cfg["fast_mode"] = on
         save_config(self.cfg)
         if on:
-            messagebox.showinfo("Быстрый режим", "Распакованная прошивка будет сохраняться, чтобы повторная "
-                "прошивка той же версии шла без распаковки. Занимает несколько ГБ на диске.")
+            messagebox.showinfo(tr("Быстрый режим", "Fast mode"),
+                                tr("Распакованная прошивка будет сохраняться, чтобы повторная "
+                                   "прошивка той же версии шла без распаковки. Занимает несколько ГБ на диске.",
+                                   "The extracted firmware will be kept so that re-flashing the same version "
+                                   "skips extraction. Takes a few GB of disk space."))
         else:
             items = cached_firmwares()
             total = sum(s for _, s in items)
-            if items and messagebox.askyesno("Очистить кэш", f"Удалить распакованные прошивки и освободить "
-                                                            f"{human_size(total)}?"):
+            if items and messagebox.askyesno(tr("Очистить кэш", "Clear cache"),
+                                             tr(f"Удалить распакованные прошивки и освободить {human_size(total)}?",
+                                                f"Delete extracted firmware and free {human_size(total)}?")):
                 clear_cache()
                 self.render_list()
 
     def do_enter_recovery(self) -> None:
-        if messagebox.askyesno("Recovery", "Перевести телефон в режим Recovery?"):
-            self.bg.run(enter_recovery, lambda _: self.status.configure(text="Телефон переходит в Recovery…"))
+        if messagebox.askyesno("Recovery", tr("Перевести телефон в режим Recovery?",
+                                              "Put the phone into Recovery mode?")):
+            self.bg.run(enter_recovery, lambda _: self.status.configure(
+                text=tr("Телефон переходит в Recovery…", "The phone is entering Recovery…")))
 
     def do_exit_recovery(self) -> None:
-        self.bg.run(exit_recovery, lambda _: self.status.configure(text="Телефон перезагружается…"))
+        self.bg.run(exit_recovery, lambda _: self.status.configure(
+            text=tr("Телефон перезагружается…", "The phone is restarting…")))
 
 
 # ---------- страница «Аккумулятор» (плотная) ----------
@@ -840,15 +927,17 @@ class BatteryPage(ctk.CTkFrame):
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(bar, text="Аккумулятор", font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
-        self.verdict = Badge(bar, "не проверено", "info")
+        ctk.CTkLabel(bar, text=tr("Аккумулятор", "Battery"), font=font(15, True), text_color=TEXT).grid(
+            row=0, column=0, sticky="w")
+        self.verdict = Badge(bar, tr("не проверено", "not checked"), "info")
         self.verdict.grid(row=0, column=1, padx=8)
-        link_button(bar, "Сообщение об АКБ", lambda: InfoDialog(self, "Сообщение об аккумуляторе",
-                                                                REPAIR_GUIDE)).grid(row=0, column=2)
-        self.check_btn = primary_button(bar, "Проверить", self.refresh, width=130)
+        link_button(bar, tr("Сообщение об АКБ", "Battery message"),
+                    lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
+                                       repair_guide())).grid(row=0, column=2)
+        self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
         self.check_btn.grid(row=0, column=3, padx=(8, 0))
 
-        self.table = KVTable(self, "Показатели")
+        self.table = KVTable(self, tr("Показатели", "Readings"))
         self.table.grid(row=1, column=0, sticky="ew")
 
         # блок замены
@@ -858,19 +947,22 @@ class BatteryPage(ctk.CTkFrame):
         head = ctk.CTkFrame(repl, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 0))
         head.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(head, text="Замена батареи", font=font(13, True), text_color=TEXT, anchor="w").grid(
-            row=0, column=0, sticky="w")
+        ctk.CTkLabel(head, text=tr("Замена батареи", "Battery replacement"), font=font(13, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=0, sticky="w")
         self.pairing_badge = Badge(head, "", "info")
         ctk.CTkLabel(repl, anchor="w", justify="left", font=font(11), text_color=MUTED, wraplength=680,
-                     text="Серийный номер и циклы хранятся в чипе батареи, а не в iOS. По USB их не переписать — "
-                          "это делает программатор. Сохраните данные старой батареи ДО замены.").grid(
-            row=1, column=0, sticky="ew", padx=14, pady=(2, 8))
+                     text=tr("Серийный номер и циклы хранятся в чипе батареи, а не в iOS. По USB их не переписать — "
+                             "это делает программатор. Сохраните данные старой батареи ДО замены.",
+                             "The serial number and cycles live in the battery chip, not in iOS. They cannot be "
+                             "rewritten over USB — a programmer does that. Save the old battery's data BEFORE "
+                             "replacing it.")).grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 8))
         btns = ctk.CTkFrame(repl, fg_color="transparent")
         btns.grid(row=2, column=0, sticky="w", padx=10, pady=(0, 10))
-        secondary_button(btns, "Сохранить данные старой батареи", self.save_profile, width=270).pack(
-            side="left", padx=4)
-        link_button(btns, "Инструкция по замене",
-                    lambda: InfoDialog(self, "Замена батареи", REPLACEMENT_GUIDE)).pack(side="left", padx=4)
+        secondary_button(btns, tr("Сохранить данные старой батареи", "Save old battery data"), self.save_profile,
+                         width=270).pack(side="left", padx=4)
+        link_button(btns, tr("Инструкция по замене", "Replacement guide"),
+                    lambda: InfoDialog(self, tr("Замена батареи", "Battery replacement"),
+                                       replacement_guide())).pack(side="left", padx=4)
 
         self.findings = ctk.CTkScrollableFrame(self, fg_color="transparent", label_text="")
         self.findings.grid(row=3, column=0, sticky="nsew")
@@ -879,65 +971,78 @@ class BatteryPage(ctk.CTkFrame):
     def refresh(self) -> None:
         from iflasher.device import read_battery_report
 
-        self.check_btn.configure(state="disabled", text="Читаем…")
+        self.check_btn.configure(state="disabled", text=tr("Читаем…", "Reading…"))
 
         def done(res):
-            self.check_btn.configure(state="normal", text="Проверить")
+            self.check_btn.configure(state="normal", text=tr("Проверить", "Check"))
             self.last_report, self.last_ioreg = res
             self.show(res[0])
 
         def fail(e):
-            self.check_btn.configure(state="normal", text="Проверить")
-            messagebox.showerror("Аккумулятор", str(e))
+            self.check_btn.configure(state="normal", text=tr("Проверить", "Check"))
+            messagebox.showerror(tr("Аккумулятор", "Battery"), str(e))
 
         self.bg.run(read_battery_report, done, fail)
 
     def save_profile(self) -> None:
         if not self.last_report:
-            messagebox.showinfo("Данные батареи", "Сначала нажмите «Проверить».")
+            messagebox.showinfo(tr("Данные батареи", "Battery data"), tr("Сначала нажмите «Проверить».",
+                                                                         "Press \u00abCheck\u00bb first."))
             return
         default = f"battery-{self.last_report.battery_serial or 'unknown'}.json"
-        path = filedialog.asksaveasfilename(title="Сохранить данные старой батареи", defaultextension=".json",
-                                            initialfile=default, filetypes=[("JSON", "*.json")])
+        path = filedialog.asksaveasfilename(title=tr("Сохранить данные старой батареи", "Save old battery data"),
+                                            defaultextension=".json", initialfile=default,
+                                            filetypes=[("JSON", "*.json")])
         if not path:
             return
         try:
             Path(path).write_text(json.dumps(battery_profile(self.last_ioreg, self.last_report),
                                              ensure_ascii=False, indent=2, default=repr), encoding="utf-8")
         except OSError as e:
-            messagebox.showerror("Данные батареи", str(e))
+            messagebox.showerror(tr("Данные батареи", "Battery data"), str(e))
             return
-        messagebox.showinfo("Готово", f"Данные сохранены:\n{path}\n\nПередайте файл в программатор при записи "
-                                      "новой батареи.")
+        messagebox.showinfo(tr("Готово", "Done"),
+                            tr(f"Данные сохранены:\n{path}\n\nПередайте файл в программатор при записи "
+                               "новой батареи.",
+                               f"Data saved:\n{path}\n\nGive the file to the programmer when writing "
+                               "the new battery."))
 
     def show(self, r: BatteryReport) -> None:
         worst = max((f.level for f in r.findings),
                     key=[Level.OK, Level.INFO, Level.WARNING, Level.PROBLEM].index, default=Level.INFO)
-        verdict = {Level.OK: ("Аккумулятор в порядке", "ok"), Level.INFO: ("Проверено", "info"),
-                   Level.WARNING: ("Обратите внимание", "warn"), Level.PROBLEM: ("Найдены проблемы", "bad")}[worst]
+        verdict = {Level.OK: (tr("Аккумулятор в порядке", "Battery is fine"), "ok"),
+                   Level.INFO: (tr("Проверено", "Checked"), "info"),
+                   Level.WARNING: (tr("Обратите внимание", "Take note"), "warn"),
+                   Level.PROBLEM: (tr("Найдены проблемы", "Problems found"), "bad")}[worst]
         self.verdict.set(*verdict)
 
         def f(v, s=""):
-            return "—" if v is None else (("да" if v else "нет") if isinstance(v, bool) else f"{v}{s}")
+            if v is None:
+                return "—"
+            if isinstance(v, bool):
+                return tr("да", "yes") if v else tr("нет", "no")
+            return f"{v}{s}"
 
         state = pairing_state(r)
-        pairing_text = {PairingState.PAIRED: "привязана", PairingState.UNKNOWN_PART: "Неизвестная деталь",
-                        PairingState.UNCERTAIN: "не определено"}[state]
+        pairing_text = {PairingState.PAIRED: tr("привязана", "paired"),
+                        PairingState.UNKNOWN_PART: tr("Неизвестная деталь", "Unknown Part"),
+                        PairingState.UNCERTAIN: tr("не определено", "undetermined")}[state]
+        mah = tr(" мА·ч", " mAh")
         self.table.set_rows([
-            ("Здоровье", f(r.health_percent, "%")),
-            ("Циклы зарядки", f(r.cycle_count)),
-            ("Заводская ёмкость", f(r.design_capacity, " мА·ч")),
-            ("Фактическая ёмкость", f(r.full_charge_capacity, " мА·ч")),
-            ("Текущий заряд", f(r.level_percent, "%")),
-            ("Температура", f(r.temperature_c, " °C")),
-            ("Напряжение", f(r.voltage_mv, " мВ")),
-            ("Заряжается", f(r.is_charging)),
-            ("Серийный номер АКБ", f(r.battery_serial)),
-            ("Привязка", pairing_text),
+            (tr("Здоровье", "Health"), f(r.health_percent, "%")),
+            (tr("Циклы зарядки", "Charge cycles"), f(r.cycle_count)),
+            (tr("Заводская ёмкость", "Design capacity"), f(r.design_capacity, mah)),
+            (tr("Фактическая ёмкость", "Full-charge capacity"), f(r.full_charge_capacity, mah)),
+            (tr("Текущий заряд", "Current charge"), f(r.level_percent, "%")),
+            (tr("Температура", "Temperature"), f(r.temperature_c, " °C")),
+            (tr("Напряжение", "Voltage"), f(r.voltage_mv, tr(" мВ", " mV"))),
+            (tr("Заряжается", "Charging"), f(r.is_charging)),
+            (tr("Серийный номер АКБ", "Battery serial"), f(r.battery_serial)),
+            (tr("Привязка", "Pairing"), pairing_text),
         ])
-        badge = {PairingState.PAIRED: ("Батарея привязана", "ok"),
-                 PairingState.UNKNOWN_PART: ("Неизвестная деталь", "bad"),
-                 PairingState.UNCERTAIN: ("Привязка не определена", "info")}[state]
+        badge = {PairingState.PAIRED: (tr("Батарея привязана", "Battery paired"), "ok"),
+                 PairingState.UNKNOWN_PART: (tr("Неизвестная деталь", "Unknown Part"), "bad"),
+                 PairingState.UNCERTAIN: (tr("Привязка не определена", "Pairing undetermined"), "info")}[state]
         self.pairing_badge.set(*badge)
         self.pairing_badge.grid(row=0, column=1, sticky="e")
 
@@ -965,7 +1070,7 @@ class MultiRow(Card):
         self.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(self, text=model_name(dev.product_type), font=font(13, True), text_color=TEXT,
                      width=150, anchor="w").grid(row=0, column=0, rowspan=2, padx=14, pady=10, sticky="w")
-        self.status = ctk.CTkLabel(self, text="Готов", font=font(11), text_color=MUTED, anchor="w")
+        self.status = ctk.CTkLabel(self, text=tr("Готов", "Ready"), font=font(11), text_color=MUTED, anchor="w")
         self.status.grid(row=0, column=1, sticky="w", pady=(10, 0))
         self.bar = ctk.CTkProgressBar(self, height=6, corner_radius=3, progress_color=ACCENT)
         self.bar.set(0)
@@ -981,14 +1086,14 @@ class MultiRow(Card):
             pass
         elif kind == "done":
             self.bar.set(1.0)
-            self.status.configure(text="Готово", text_color=BADGE["ok"][1])
-            self.badge.set("✓ готово", "ok")
+            self.status.configure(text=tr("Готово", "Done"), text_color=BADGE["ok"][1])
+            self.badge.set(tr("✓ готово", "✓ done"), "ok")
         elif kind == "error":
             self.status.configure(text=str(data), text_color=BADGE["bad"][1])
-            self.badge.set("ошибка", "bad")
+            self.badge.set(tr("ошибка", "error"), "bad")
         elif kind == "skip":
             self.status.configure(text=str(data), text_color=MUTED)
-            self.badge.set("пропущен", "warn")
+            self.badge.set(tr("пропущен", "skipped"), "warn")
 
 
 class MultiPage(ctk.CTkFrame):
@@ -1006,15 +1111,17 @@ class MultiPage(ctk.CTkFrame):
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(bar, text="Несколько телефонов сразу", font=font(15, True), text_color=TEXT).grid(
-            row=0, column=0, sticky="w")
-        ctk.CTkLabel(bar, text="Одновременно:", font=font(11), text_color=MUTED).grid(row=0, column=1, padx=(8, 4))
+        ctk.CTkLabel(bar, text=tr("Несколько телефонов сразу", "Several phones at once"), font=font(15, True),
+                     text_color=TEXT).grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11), text_color=MUTED).grid(
+            row=0, column=1, padx=(8, 4))
         self.parallel = ctk.CTkOptionMenu(bar, values=["1", "2", "3", "4"], width=60, font=font(12),
                                           fg_color=CARD, button_color=CARD, text_color=TEXT,
                                           dropdown_fg_color=CARD, dropdown_text_color=TEXT)
         self.parallel.set("2")
         self.parallel.grid(row=0, column=2)
-        secondary_button(bar, "Найти телефоны", self.refresh, width=140).grid(row=0, column=3, padx=(8, 0))
+        secondary_button(bar, tr("Найти телефоны", "Find phones"), self.refresh, width=140).grid(
+            row=0, column=3, padx=(8, 0))
 
         self.info = ctk.CTkLabel(self, text="", font=font(12), text_color=MUTED, anchor="w", justify="left",
                                  wraplength=760)
@@ -1027,12 +1134,12 @@ class MultiPage(ctk.CTkFrame):
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(0, weight=1)
-        self.flash_btn = primary_button(act, "Прошить все", lambda: self.flash(Mode.UPDATE))
+        self.flash_btn = primary_button(act, tr("Прошить все", "Flash all"), lambda: self.flash(Mode.UPDATE))
         self.flash_btn.grid(row=0, column=0, sticky="ew")
-        self.erase_btn = secondary_button(act, "Восстановить все со сбросом", lambda: self.flash(Mode.ERASE),
-                                          danger=True, width=240)
+        self.erase_btn = secondary_button(act, tr("Восстановить все со сбросом", "Restore all with erase"),
+                                          lambda: self.flash(Mode.ERASE), danger=True, width=240)
         self.erase_btn.grid(row=0, column=1, padx=(8, 0))
-        self.cancel_btn = link_button(self, "Отмена", self.request_cancel)
+        self.cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.request_cancel)
         self.cancel_btn.grid(row=4, column=0, sticky="e", pady=(4, 0))
         self.cancel_btn.grid_remove()
 
@@ -1042,7 +1149,7 @@ class MultiPage(ctk.CTkFrame):
         self.update_info()
 
     def refresh(self) -> None:
-        self.info.configure(text="Поиск подключённых телефонов…")
+        self.info.configure(text=tr("Поиск подключённых телефонов…", "Searching for connected phones…"))
         self.bg.run(list_devices, self.show_devices)
 
     def show_devices(self, devs: list[DeviceState]) -> None:
@@ -1060,19 +1167,29 @@ class MultiPage(ctk.CTkFrame):
     def update_info(self) -> None:
         n = len(self.devices)
         fw = self.app.fw_page.selected
-        self.flash_btn.configure(text=f"Прошить все ({n})" if n else "Прошить все")
+        self.flash_btn.configure(text=tr(f"Прошить все ({n})", f"Flash all ({n})") if n
+                                 else tr("Прошить все", "Flash all"))
         if n == 0:
-            self.info.configure(text="Телефоны не найдены. Подключите несколько iPhone (лучше через USB-хаб "
-                                     "с питанием, разблокированные, с ответом «Доверять») и нажмите «Найти телефоны».")
+            self.info.configure(text=tr("Телефоны не найдены. Подключите несколько iPhone (лучше через USB-хаб "
+                                        "с питанием, разблокированные, с ответом «Доверять») и нажмите "
+                                        "«Найти телефоны».",
+                                        "No phones found. Connect several iPhones (ideally via a powered USB hub, "
+                                        "unlocked, with \u00abTrust\u00bb tapped) and press \u00abFind phones\u00bb."))
         elif not fw:
-            self.info.configure(text=f"Найдено телефонов: {n}. Сначала выберите прошивку на вкладке «Прошивка» — "
-                                     "она будет установлена на все подходящие телефоны.")
+            self.info.configure(text=tr(f"Найдено телефонов: {n}. Сначала выберите прошивку на вкладке "
+                                        "«Прошивка» — она будет установлена на все подходящие телефоны.",
+                                        f"Phones found: {n}. First choose firmware on the \u00abFirmware\u00bb tab — "
+                                        "it will be installed on all matching phones."))
         else:
-            self.info.configure(text=f"Найдено телефонов: {n}. Будет установлена iOS {fw.version} на все, "
-                                     "кому она подходит. Первый телефон распакует прошивку, остальные — быстрее.")
+            self.info.configure(text=tr(f"Найдено телефонов: {n}. Будет установлена iOS {fw.version} на все, "
+                                        "кому она подходит. Первый телефон распакует прошивку, остальные — быстрее.",
+                                        f"Phones found: {n}. iOS {fw.version} will be installed on every matching "
+                                        "phone. The first phone extracts the firmware, the rest go faster."))
 
     def request_cancel(self) -> None:
-        if messagebox.askyesno("Отмена", "Прервать? Телефоны, где запись уже началась, останутся в Recovery."):
+        if messagebox.askyesno(tr("Отмена", "Cancel"),
+                               tr("Прервать? Телефоны, где запись уже началась, останутся в Recovery.",
+                                  "Abort? Phones where writing has already started will stay in Recovery.")):
             self.cancel_requested = True
 
     def set_busy(self, busy: bool) -> None:
@@ -1091,34 +1208,45 @@ class MultiPage(ctk.CTkFrame):
             return
         fw = self.app.fw_page.selected
         if not fw:
-            messagebox.showinfo("Несколько", "Сначала выберите прошивку на вкладке «Прошивка».")
+            messagebox.showinfo(tr("Несколько", "Several"), tr("Сначала выберите прошивку на вкладке «Прошивка».",
+                                                               "Choose firmware on the \u00abFirmware\u00bb tab first."))
             self.app.show_page("fw")
             return
         if not self.devices:
-            messagebox.showinfo("Несколько", "Телефоны не найдены. Нажмите «Найти телефоны».")
+            messagebox.showinfo(tr("Несколько", "Several"), tr("Телефоны не найдены. Нажмите «Найти телефоны».",
+                                                               "No phones found. Press \u00abFind phones\u00bb."))
             return
         fit = [d for d in self.devices if not (d.product_type and not fw.fits(d.product_type)) and d.ecid]
         if not fit:
-            messagebox.showerror("Несколько", f"Прошивка iOS {fw.version} не подходит ни одному из подключённых.")
+            messagebox.showerror(tr("Несколько", "Several"),
+                                 tr(f"Прошивка iOS {fw.version} не подходит ни одному из подключённых.",
+                                    f"Firmware iOS {fw.version} fits none of the connected phones."))
             return
         signed = self.app.signed
         if signed is not None and fw.build not in signed:
-            messagebox.showerror("Несколько", f"Apple больше не подписывает iOS {fw.version} — установить нельзя.")
+            messagebox.showerror(tr("Несколько", "Several"),
+                                 tr(f"Apple больше не подписывает iOS {fw.version} — установить нельзя.",
+                                    f"Apple no longer signs iOS {fw.version} — it cannot be installed."))
             return
-        word = "Обновление" if mode is Mode.UPDATE else "ВОССТАНОВЛЕНИЕ СО СБРОСОМ"
-        text = (f"{word} до iOS {fw.version} на {len(fit)} телефон(ах) сразу.\n\n"
-                + ("ВСЕ ДАННЫЕ на этих телефонах будут удалены.\n\n" if mode is Mode.ERASE else "")
-                + "Не отключайте телефоны и компьютер до конца. Начать?")
+        word = tr("Обновление", "Update") if mode is Mode.UPDATE \
+            else tr("ВОССТАНОВЛЕНИЕ СО СБРОСОМ", "RESTORE WITH ERASE")
+        text = tr(f"{word} до iOS {fw.version} на {len(fit)} телефон(ах) сразу.\n\n",
+                  f"{word} to iOS {fw.version} on {len(fit)} phone(s) at once.\n\n") \
+            + (tr("ВСЕ ДАННЫЕ на этих телефонах будут удалены.\n\n",
+                  "ALL DATA on these phones will be erased.\n\n") if mode is Mode.ERASE else "") \
+            + tr("Не отключайте телефоны и компьютер до конца. Начать?",
+                 "Do not disconnect the phones or the computer until it finishes. Start?")
         if not messagebox.askyesno(word, text, icon="warning"):
             return
-        if mode is Mode.ERASE and not messagebox.askyesno("Подтверждение",
-                                                          f"Точно стереть ВСЕ данные на {len(fit)} телефонах?",
+        if mode is Mode.ERASE and not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
+                                                          tr(f"Точно стереть ВСЕ данные на {len(fit)} телефонах?",
+                                                             f"Really erase ALL data on {len(fit)} phones?"),
                                                           icon="warning"):
             return
         self.set_busy(True)
         for row in self.rows.values():
             row.bar.set(0)
-            row.status.configure(text="Ожидание…", text_color=MUTED)
+            row.status.configure(text=tr("Ожидание…", "Waiting…"), text_color=MUTED)
         devices = list(self.devices)
         parallel = int(self.parallel.get())
 
@@ -1131,10 +1259,13 @@ class MultiPage(ctk.CTkFrame):
 
         def done(_):
             self.set_busy(False)
-            ok = sum(1 for r in self.rows.values() if "готово" in r.badge.cget("text"))
-            messagebox.showinfo("Готово", f"Прошивка завершена. Успешно: {ok} из {len(self.rows)}.")
+            ok = sum(1 for r in self.rows.values() if "✓" in r.badge.cget("text"))
+            messagebox.showinfo(tr("Готово", "Done"),
+                                tr(f"Прошивка завершена. Успешно: {ok} из {len(self.rows)}.",
+                                   f"Flashing complete. Succeeded: {ok} of {len(self.rows)}."))
 
-        self.bg.run(work, done, lambda e: (self.set_busy(False), messagebox.showerror("Ошибка", str(e))))
+        self.bg.run(work, done, lambda e: (self.set_busy(False),
+                                           messagebox.showerror(tr("Ошибка", "Error"), str(e))))
 
     def _event(self, ecid, kind, data) -> None:
         row = self.rows.get(ecid)
@@ -1144,12 +1275,19 @@ class MultiPage(ctk.CTkFrame):
 
 # ---------- окно ----------
 
-class App(ctk.CTk):
-    TABS = [("device", "Устройство"), ("fw", "Прошивка"), ("multi", "Несколько"), ("battery", "Аккумулятор")]
+TAB_KEYS = ["device", "fw", "multi", "battery"]
 
+
+def _tab_label(key: str) -> str:
+    return {"device": tr("Устройство", "Device"), "fw": tr("Прошивка", "Firmware"),
+            "multi": tr("Несколько", "Several"), "battery": tr("Аккумулятор", "Battery")}[key]
+
+
+class App(ctk.CTk):
     def __init__(self) -> None:
         super().__init__(fg_color=BG)
         self.cfg = load_config()
+        set_lang(self.cfg.get("lang", "ru"))
         ctk.set_appearance_mode({"light": "light", "dark": "dark"}.get(self.cfg.get("theme"), "system"))
         self.title("iFlasher")
         self.geometry("1040x700")
@@ -1158,28 +1296,42 @@ class App(ctk.CTk):
         self.device: Optional[DeviceState] = None
         self.signed: Optional[set[str]] = None
         self.remote: list = []
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.build_ui()
+
+    def build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        # верхняя панель: логотип + вкладки + тема
+        # верхняя панель: логотип + вкладки + язык + тема
         top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=52)
         top.grid(row=0, column=0, sticky="ew")
         top.grid_propagate(False)
         ctk.CTkLabel(top, text="iFlasher", font=font(17, True), text_color=TEXT).pack(side="left", padx=(20, 6))
         ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 20))
         self.nav = {}
-        for key, label in self.TABS:
-            b = ctk.CTkButton(top, text=label, height=34, corner_radius=8, font=font(13),
+        for key in TAB_KEYS:
+            b = ctk.CTkButton(top, text=_tab_label(key), height=34, corner_radius=8, font=font(13),
                               fg_color="transparent", hover_color=HOVER, text_color=TEXT,
                               command=lambda k=key: self.show_page(k), width=10)
             b.pack(side="left", padx=2, pady=9)
             self.nav[key] = b
-        theme = ctk.CTkSegmentedButton(top, values=["Авто", "Светлая", "Тёмная"], command=self.set_theme,
+        theme = ctk.CTkSegmentedButton(top, values=[tr("Авто", "Auto"), tr("Светлая", "Light"),
+                                                    tr("Тёмная", "Dark")], command=self.set_theme,
                                        font=font(11), fg_color=BORDER, unselected_color=BORDER, text_color=TEXT,
                                        selected_color=CARD, selected_hover_color=CARD, height=30)
-        theme.set({"light": "Светлая", "dark": "Тёмная"}.get(self.cfg.get("theme"), "Авто"))
+        self._theme_labels = {"system": tr("Авто", "Auto"), "light": tr("Светлая", "Light"),
+                              "dark": tr("Тёмная", "Dark")}
+        theme.set(self._theme_labels.get(self.cfg.get("theme"), self._theme_labels["system"]))
         theme.pack(side="right", padx=16)
-        link_button(top, "О программе", lambda: InfoDialog(self, "О программе", ABOUT_TEXT)).pack(
+        self.lang_switch = ctk.CTkSegmentedButton(top, values=["RU", "EN"], command=self.set_language,
+                                                  font=font(11), fg_color=BORDER, unselected_color=BORDER,
+                                                  text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
+                                                  height=30, width=90)
+        self.lang_switch.set("EN" if get_lang() == "en" else "RU")
+        self.lang_switch.pack(side="right", padx=(0, 4))
+        link_button(top, tr("О программе", "About"),
+                    lambda: InfoDialog(self, tr("О программе", "About"), about_text())).pack(
             side="right", padx=(0, 4))
 
         # полоса устройства (видна всегда)
@@ -1188,9 +1340,11 @@ class App(ctk.CTk):
         strip.grid_propagate(False)
         self.dot = ctk.CTkLabel(strip, text="●", font=font(14), text_color=MUTED)
         self.dot.pack(side="left", padx=(20, 8))
-        self.strip_text = ctk.CTkLabel(strip, text="Поиск устройства…", font=font(12), text_color=TEXT)
+        self.strip_text = ctk.CTkLabel(strip, text=tr("Поиск устройства…", "Searching for device…"),
+                                       font=font(12), text_color=TEXT)
         self.strip_text.pack(side="left")
-        secondary_button(strip, "Обновить", self.refresh_device, width=110).pack(side="right", padx=16, pady=6)
+        secondary_button(strip, tr("Обновить", "Refresh"), self.refresh_device, width=110).pack(
+            side="right", padx=16, pady=6)
 
         # контент
         content = ctk.CTkFrame(self, fg_color="transparent")
@@ -1207,8 +1361,27 @@ class App(ctk.CTk):
             p.grid(row=0, column=0, sticky="nsew")
 
         self.show_page("device")
-        self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(500, self.refresh_device)
+
+    def set_language(self, value: str) -> None:
+        lang = "en" if value == "EN" else "ru"
+        if lang == get_lang():
+            return
+        if self.fw_page.busy or self.multi_page.busy:
+            messagebox.showinfo(tr("Язык", "Language"),
+                                tr("Идёт прошивка или скачивание. Смените язык после завершения.",
+                                   "Flashing or downloading is in progress. Change the language after it finishes."))
+            self.lang_switch.set("EN" if get_lang() == "en" else "RU")
+            return
+        set_lang(lang)
+        self.cfg["lang"] = lang
+        save_config(self.cfg)
+        self.rebuild()
+
+    def rebuild(self) -> None:
+        for w in self.winfo_children():
+            w.destroy()
+        self.build_ui()
 
     def show_page(self, key: str) -> None:
         self.pages[key].tkraise()
@@ -1220,14 +1393,14 @@ class App(ctk.CTk):
                         text_color=ACCENT if active else TEXT)
 
     def set_theme(self, value: str) -> None:
-        mode = {"Светлая": "light", "Тёмная": "dark"}.get(value, "system")
+        mode = {self._theme_labels["light"]: "light", self._theme_labels["dark"]: "dark"}.get(value, "system")
         ctk.set_appearance_mode(mode)
         self.cfg["theme"] = mode
         save_config(self.cfg)
         self.after(50, self.device_page.phone.draw)  # перерисовать телефон под новую тему
 
     def refresh_device(self) -> None:
-        self.strip_text.configure(text="Поиск устройства…")
+        self.strip_text.configure(text=tr("Поиск устройства…", "Searching for device…"))
         self.dot.configure(text_color=MUTED)
 
         def work():
@@ -1253,20 +1426,24 @@ class App(ctk.CTk):
             parts = [d.name or model_name(d.product_type), model_name(d.product_type)]
             if d.ios_version:
                 parts.append(f"iOS {d.ios_version}")
-            parts.append("Обычный режим" if d.mode == "Normal" else f"Режим {d.mode}")
+            parts.append(tr("Обычный режим", "Normal mode") if d.mode == "Normal"
+                         else tr(f"Режим {d.mode}", f"{d.mode} mode"))
             if d.battery_level is not None:
-                parts.append(f"заряд {d.battery_level}%")
+                parts.append(tr(f"заряд {d.battery_level}%", f"battery {d.battery_level}%"))
             self.strip_text.configure(text="   ·   ".join(parts))
         else:
             self.dot.configure(text_color=MUTED)
-            self.strip_text.configure(text="Устройство не подключено")
+            self.strip_text.configure(text=tr("Устройство не подключено", "No device connected"))
         self.device_page.update_device(d)
         self.fw_page.on_device()
 
     def on_close(self) -> None:
         if self.fw_page.busy and not messagebox.askyesno(
-                "Выход", "Идёт прошивка или скачивание. Если закрыть сейчас, телефон может остаться в "
-                         "режиме Recovery. Всё равно выйти?", icon="warning"):
+                tr("Выход", "Exit"),
+                tr("Идёт прошивка или скачивание. Если закрыть сейчас, телефон может остаться в "
+                   "режиме Recovery. Всё равно выйти?",
+                   "Flashing or downloading is in progress. If you close now, the phone may stay in "
+                   "Recovery mode. Exit anyway?"), icon="warning"):
             return
         self.destroy()
 

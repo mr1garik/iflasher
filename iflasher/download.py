@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from iflasher.catalog import USER_AGENT
+from iflasher.i18n import tr
 
 CHUNK = 1024 * 1024  # 1 МБ — мало памяти, нормально и для HDD
 ProgressCb = Callable[[int, int], None]  # (скачано, всего)
@@ -83,13 +84,16 @@ def download(url: str, dest: Path, expected_size: int = 0, progress: Optional[Pr
             if e.code == 416:  # уже всё скачано
                 break
             if e.code in (403, 404):
-                raise DownloadError(f"Сервер Apple не отдаёт файл (HTTP {e.code})") from e
+                raise DownloadError(tr(f"Сервер Apple не отдаёт файл (HTTP {e.code})",
+                                       f"Apple's server is not serving the file (HTTP {e.code})")) from e
             attempt += 1
         except (OSError, TimeoutError):
             attempt += 1
         if attempt > retries:
-            raise DownloadError("Связь постоянно обрывается. Скачанная часть сохранена — "
-                                "нажмите «Скачать» ещё раз, загрузка продолжится.")
+            raise DownloadError(tr("Связь постоянно обрывается. Скачанная часть сохранена — "
+                                   "нажмите «Скачать» ещё раз, загрузка продолжится.",
+                                   "The connection keeps dropping. The downloaded part is saved — "
+                                   "press \u00abDownload\u00bb again to resume."))
         time.sleep(min(5 * attempt, 60))
 
     part.replace(dest)

@@ -19,6 +19,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Callable, Optional
 
+from iflasher.i18n import tr
 from iflasher.ipsw import IpswInfo, version_tuple
 from iflasher.storage import DiskKeepAlive, KeepAwake, human_size, library_warnings, volume_info
 
@@ -193,39 +194,57 @@ def preflight(device: DeviceState, fw: IpswInfo, mode: Mode, cache_dir: Path,
     p = Preflight()
 
     if not find_tool("idevicerestore"):
-        p.errors.append("Не найден idevicerestore. Положите его в папку bin рядом с программой "
-                        "(см. README).")
+        p.errors.append(tr("Не найден idevicerestore. Положите его в папку bin рядом с программой "
+                           "(см. README).",
+                           "idevicerestore not found. Put it in the bin folder next to the program "
+                           "(see README)."))
 
     if device.product_type and not fw.fits(device.product_type):
-        p.errors.append(f"Прошивка {fw.version} не подходит для {device.product_type}.")
+        p.errors.append(tr(f"Прошивка {fw.version} не подходит для {device.product_type}.",
+                           f"Firmware {fw.version} does not fit {device.product_type}."))
 
     if mode is Mode.UPDATE:
         if not fw.supports_update:
             # idevicerestore в этом случае молча сделал бы полный сброс!
-            p.errors.append("В этой прошивке нет сценария обновления с сохранением данных. "
-                            "Возможно только восстановление со сбросом.")
+            p.errors.append(tr("В этой прошивке нет сценария обновления с сохранением данных. "
+                               "Возможно только восстановление со сбросом.",
+                               "This firmware has no data-preserving update path. "
+                               "Only a restore with erase is possible."))
         if device.ios_version and version_tuple(fw.version) < version_tuple(device.ios_version):
-            p.errors.append(f"На телефоне iOS {device.ios_version}, а прошивка {fw.version} — старее. "
-                            "Откат с сохранением данных приводит к потере данных, поэтому запрещён.")
+            p.errors.append(tr(f"На телефоне iOS {device.ios_version}, а прошивка {fw.version} — старее. "
+                               "Откат с сохранением данных приводит к потере данных, поэтому запрещён.",
+                               f"The phone has iOS {device.ios_version}, but firmware {fw.version} is older. "
+                               "Downgrading while keeping data causes data loss, so it is blocked."))
         if device.mode != "Normal":
-            p.warnings.append(f"Телефон в режиме {device.mode}. Обновление попробует сохранить данные, "
-                              "но если система повреждена, может понадобиться восстановление.")
+            p.warnings.append(tr(f"Телефон в режиме {device.mode}. Обновление попробует сохранить данные, "
+                                 "но если система повреждена, может понадобиться восстановление.",
+                                 f"The phone is in {device.mode} mode. The update will try to keep data, "
+                                 "but if the system is damaged a restore may be required."))
         if device.battery_level is not None and device.battery_level < MIN_BATTERY_UPDATE:
-            p.errors.append(f"Заряд {device.battery_level}%. Подключите зарядку и дождитесь "
-                            f"хотя бы {MIN_BATTERY_UPDATE}%.")
-        p.warnings.append("Перед обновлением рекомендуется сделать резервную копию.")
+            p.errors.append(tr(f"Заряд {device.battery_level}%. Подключите зарядку и дождитесь "
+                               f"хотя бы {MIN_BATTERY_UPDATE}%.",
+                               f"Battery is at {device.battery_level}%. Plug in the charger and wait for "
+                               f"at least {MIN_BATTERY_UPDATE}%."))
+        p.warnings.append(tr("Перед обновлением рекомендуется сделать резервную копию.",
+                             "A backup is recommended before updating."))
     else:
-        p.warnings.append("ВСЕ ДАННЫЕ НА ТЕЛЕФОНЕ БУДУТ УДАЛЕНЫ. Для входа после сброса понадобится "
-                          "пароль Apple ID владельца (блокировка активации).")
+        p.warnings.append(tr("ВСЕ ДАННЫЕ НА ТЕЛЕФОНЕ БУДУТ УДАЛЕНЫ. Для входа после сброса понадобится "
+                             "пароль Apple ID владельца (блокировка активации).",
+                             "ALL DATA ON THE PHONE WILL BE ERASED. After the reset you will need the "
+                             "owner's Apple ID password (Activation Lock)."))
 
     if signed_builds is not None and fw.build not in signed_builds:
-        p.errors.append(f"Apple больше не подписывает iOS {fw.version} ({fw.build}) — установить её нельзя.")
+        p.errors.append(tr(f"Apple больше не подписывает iOS {fw.version} ({fw.build}) — установить её нельзя.",
+                           f"Apple no longer signs iOS {fw.version} ({fw.build}) — it cannot be installed."))
     elif signed_builds is None:
-        p.warnings.append("Нет интернета для проверки подписи. Если Apple не подписывает эту версию, "
-                          "прошивка остановится с ошибкой, телефон останется в Recovery.")
+        p.warnings.append(tr("Нет интернета для проверки подписи. Если Apple не подписывает эту версию, "
+                             "прошивка остановится с ошибкой, телефон останется в Recovery.",
+                             "No internet to check the signature. If Apple does not sign this version, "
+                             "flashing will stop with an error and the phone will stay in Recovery."))
 
     if not fw.path.exists():
-        p.errors.append("Файл прошивки недоступен — внешний диск отключён?")
+        p.errors.append(tr("Файл прошивки недоступен — внешний диск отключён?",
+                           "The firmware file is unavailable — is the external drive disconnected?"))
     else:
         p.warnings.extend(library_warnings(fw.path.parent, need_write=False))
 
@@ -233,29 +252,47 @@ def preflight(device: DeviceState, fw: IpswInfo, mode: Mode, cache_dir: Path,
         need = fw.os_size + SPARE_BYTES
         free = volume_info(cache_dir).free_bytes
         if free < need:
-            p.errors.append(f"Мало места для временных файлов ({cache_dir}): нужно {human_size(need)}, "
-                            f"свободно {human_size(free)}.")
+            p.errors.append(tr(f"Мало места для временных файлов ({cache_dir}): нужно {human_size(need)}, "
+                               f"свободно {human_size(free)}.",
+                               f"Not enough space for temporary files ({cache_dir}): need {human_size(need)}, "
+                               f"free {human_size(free)}."))
     return p
 
 
 # ---------- запуск ----------
 
-STEP_NAMES = {
-    0: "Поиск устройства", 1: "Подготовка", 2: "Передача системы", 3: "Проверка системы",
-    4: "Запись прошивки", 5: "Прошивка модема", 6: "Обновление компонентов", 7: "Загрузка образов",
-}
+def _step_names() -> dict:
+    return {
+        0: tr("Поиск устройства", "Finding device"), 1: tr("Подготовка", "Preparing"),
+        2: tr("Передача системы", "Sending OS"), 3: tr("Проверка системы", "Verifying OS"),
+        4: tr("Запись прошивки", "Flashing firmware"), 5: tr("Прошивка модема", "Flashing baseband"),
+        6: tr("Обновление компонентов", "Updating components"), 7: tr("Загрузка образов", "Loading images"),
+    }
+
+
 # Доли шагов в общей полосе прогресса (примерно по времени).
 STEP_WEIGHTS = {0: 3, 1: 7, 2: 45, 3: 20, 4: 15, 5: 7, 6: 3}
 
 _PROGRESS_RE = re.compile(r"^progress:\s+(\d+)\s+([0-9.]+)")
 
+# (признак в логе idevicerestore, подсказка по-русски, по-английски)
 ERROR_HINTS = [
-    ("Unable to discover device mode", "Телефон не найден. Проверьте кабель и порт (лучше задний USB, без хаба)."),
-    ("Unable to get SHSH blobs", "Apple отказалась подписать прошивку: версия больше не подписывается "
-                                 "или нет связи с серверами Apple."),
-    ("Unable to extract filesystem", "Не удалось распаковать систему: мало места на диске или файл повреждён."),
-    ("Unable to send", "Связь с телефоном оборвалась. Смените кабель или порт и повторите."),
-    ("Unable to connect", "Связь с телефоном оборвалась. Смените кабель или порт и повторите."),
+    ("Unable to discover device mode",
+     "Телефон не найден. Проверьте кабель и порт (лучше задний USB, без хаба).",
+     "Device not found. Check the cable and port (prefer a rear USB port, no hub)."),
+    ("Unable to get SHSH blobs",
+     "Apple отказалась подписать прошивку: версия больше не подписывается или нет связи с серверами Apple.",
+     "Apple refused to sign the firmware: the version is no longer signed, or there is no connection "
+     "to Apple's servers."),
+    ("Unable to extract filesystem",
+     "Не удалось распаковать систему: мало места на диске или файл повреждён.",
+     "Could not extract the filesystem: not enough disk space or the file is corrupted."),
+    ("Unable to send",
+     "Связь с телефоном оборвалась. Смените кабель или порт и повторите.",
+     "The connection to the phone dropped. Change the cable or port and try again."),
+    ("Unable to connect",
+     "Связь с телефоном оборвалась. Смените кабель или порт и повторите.",
+     "The connection to the phone dropped. Change the cable or port and try again."),
 ]
 
 
@@ -278,26 +315,31 @@ def parse_progress_line(line: str) -> Optional[ProgressEvent]:
     if not m:
         return None
     step, frac = int(m.group(1)), float(m.group(2))
-    return ProgressEvent(step, STEP_NAMES.get(step, f"Шаг {step}"), frac, overall_progress(step, frac))
+    name = _step_names().get(step, tr(f"Шаг {step}", f"Step {step}"))
+    return ProgressEvent(step, name, frac, overall_progress(step, frac))
 
 
 def explain_failure(log_lines: list[str]) -> str:
     text = "\n".join(log_lines[-200:])
-    for needle, hint in ERROR_HINTS:
+    for needle, ru, en in ERROR_HINTS:
         if needle in text:
-            return hint
-    return "Прошивка завершилась с ошибкой. Подробности — в журнале."
+            return tr(ru, en)
+    return tr("Прошивка завершилась с ошибкой. Подробности — в журнале.",
+              "Flashing failed. See the log for details.")
 
 
-RECOVERY_HINT = ("Если телефон остался в режиме Recovery (на экране кабель и компьютер), "
-                 "нажмите «Выйти из Recovery» или повторите прошивку.")
+def recovery_hint() -> str:
+    return tr("Если телефон остался в режиме Recovery (на экране кабель и компьютер), "
+              "нажмите «Выйти из Recovery» или повторите прошивку.",
+              "If the phone stayed in Recovery mode (cable and computer on the screen), "
+              "press \u00abExit Recovery\u00bb or flash again.")
 
 
 def build_command(fw: IpswInfo, mode: Mode, cache_dir: Path, ecid: Optional[int] = None,
                   log_file: Optional[Path] = None) -> list[str]:
     tool = find_tool("idevicerestore")
     if not tool:
-        raise FlashError("Не найден idevicerestore")
+        raise FlashError(tr("Не найден idevicerestore", "idevicerestore not found"))
     cmd = [tool, "-y", "-P", "-C", str(cache_dir)]
     if mode is Mode.ERASE:
         cmd.append("-e")
@@ -380,9 +422,10 @@ def run_flash(fw: IpswInfo, mode: Mode, device: DeviceState,
     cache_dir = cache_dir or choose_cache_dir(fw)
     cache_dir.mkdir(parents=True, exist_ok=True)
     if is_cached(fw, cache_dir):
-        on_log("Прошивка уже распакована в кэше — шаг распаковки пропускается.")
+        on_log(tr("Прошивка уже распакована в кэше — шаг распаковки пропускается.",
+                  "Firmware is already extracted in the cache — skipping the extraction step."))
     cmd = build_command(fw, mode, cache_dir, device.ecid)
-    on_log("Запуск: " + " ".join(cmd))
+    on_log(tr("Запуск: ", "Running: ") + " ".join(cmd))
     log: list[str] = []
     env = dict(os.environ, PYTHONUNBUFFERED="1")
 
@@ -403,11 +446,12 @@ def run_flash(fw: IpswInfo, mode: Mode, device: DeviceState,
                 on_log(line)
             if keepalive.lost and not warned_lost:
                 warned_lost = True
-                on_log("ВНИМАНИЕ: диск с прошивкой не отвечает!")
+                on_log(tr("ВНИМАНИЕ: диск с прошивкой не отвечает!",
+                          "WARNING: the drive with the firmware is not responding!"))
             if should_cancel():
                 # Прерывать можно только до записи — иначе телефон останется в Recovery.
                 proc.terminate()
-                raise FlashError("Отменено пользователем. " + RECOVERY_HINT)
+                raise FlashError(tr("Отменено пользователем. ", "Cancelled by the user. ") + recovery_hint())
         code = proc.wait()
 
     if not keep_cache:
@@ -417,8 +461,9 @@ def run_flash(fw: IpswInfo, mode: Mode, device: DeviceState,
     if code != 0:
         hint = explain_failure(log)
         if keepalive.lost:
-            hint = "Пропал доступ к диску с прошивкой (отключился внешний диск?). " + hint
-        raise FlashError(f"{hint}\n{RECOVERY_HINT}")
+            hint = tr("Пропал доступ к диску с прошивкой (отключился внешний диск?). ",
+                      "Lost access to the drive with the firmware (external drive disconnected?). ") + hint
+        raise FlashError(f"{hint}\n{recovery_hint()}")
 
 
 # ---------- прошивка нескольких телефонов сразу ----------
@@ -442,8 +487,9 @@ def run_multi_flash(fw: IpswInfo, mode: Mode, devices: list[DeviceState], on_eve
     targets = [d for d in devices if not (d.product_type and not fw.fits(d.product_type)) and d.ecid]
     for d in devices:
         if d not in targets:
-            on_event(d.ecid or 0, "skip", "Прошивка не подходит для этой модели" if d.product_type
-                     else "У телефона не определён ECID")
+            on_event(d.ecid or 0, "skip",
+                     tr("Прошивка не подходит для этой модели", "Firmware does not fit this model")
+                     if d.product_type else tr("У телефона не определён ECID", "Phone has no detected ECID"))
     if not targets:
         return
 
@@ -498,19 +544,21 @@ def enter_recovery() -> None:
     try:
         asyncio.run(_go())
     except Exception as e:
-        raise FlashError(f"Не удалось перевести в Recovery: {e}") from e
+        raise FlashError(tr(f"Не удалось перевести в Recovery: {e}",
+                            f"Could not enter Recovery: {e}")) from e
 
 
 def exit_recovery() -> None:
     tool = find_tool("irecovery")
     if not tool:
-        raise FlashError("Не найден irecovery (см. README).")
+        raise FlashError(tr("Не найден irecovery (см. README).", "irecovery not found (see README)."))
     r = subprocess.run([tool, "-n"], capture_output=True, text=True, timeout=60, **_no_window())
     if r.returncode != 0:
-        raise FlashError("Не удалось вывести из Recovery: " + (r.stderr or r.stdout).strip())
+        raise FlashError(tr("Не удалось вывести из Recovery: ", "Could not exit Recovery: ")
+                         + (r.stderr or r.stdout).strip())
 
 
-DFU_GUIDE = """\
+_DFU_GUIDE_RU = """\
 Как ввести iPhone в режим DFU (если телефон не определяется даже в Recovery):
 
 iPhone 8 и новее:
@@ -527,3 +575,25 @@ iPhone 7 / 7 Plus:
   3. Отпустите боковую, держите «Громкость −» ещё 10 секунд.
   Экран должен остаться ЧЁРНЫМ.
 """
+
+_DFU_GUIDE_EN = """\
+How to put an iPhone into DFU mode (if the phone is not detected even in Recovery):
+
+iPhone 8 and later:
+  1. Connect it to the computer.
+  2. Quickly press and release Volume Up, then Volume Down.
+  3. Hold the side button for 10 seconds (the screen goes dark).
+  4. Keeping the side button held, also hold Volume Down for 5 seconds.
+  5. Release the side button, keep holding Volume Down for another 10 seconds.
+  The screen must stay BLACK. If the Apple logo appears, start over.
+
+iPhone 7 / 7 Plus:
+  1. Connect it to the computer.
+  2. Hold the side button and Volume Down together for 8 seconds.
+  3. Release the side button, keep holding Volume Down for another 10 seconds.
+  The screen must stay BLACK.
+"""
+
+
+def dfu_guide() -> str:
+    return tr(_DFU_GUIDE_RU, _DFU_GUIDE_EN)

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from iflasher.i18n import get_lang, tr
+
 FAT32_MAX_FILE = 4 * 1024**3 - 1
 
 
@@ -97,20 +99,26 @@ def library_warnings(folder: str | Path, need_write: bool = True) -> list[str]:
     v = volume_info(folder)
     warns = []
     if v.fs_type == "fat32":
-        warns.append("Диск в формате FAT32: файлы больше 4 ГБ (почти все прошивки) на нём не помещаются. "
-                      "Отформатируйте его в exFAT — он работает и на Windows, и на Mac.")
+        warns.append(tr("Диск в формате FAT32: файлы больше 4 ГБ (почти все прошивки) на нём не помещаются. "
+                        "Отформатируйте его в exFAT — он работает и на Windows, и на Mac.",
+                        "The drive is FAT32: files over 4 GB (almost all firmware) do not fit on it. "
+                        "Format it as exFAT — it works on both Windows and Mac."))
     if need_write and (v.read_only or (sys.platform == "darwin" and v.fs_type == "ntfs")):
-        warns.append("Диск доступен только для чтения (NTFS на Mac). Прошивать с него можно, "
-                      "а скачивать прошивки нельзя. Для обеих систем лучше exFAT.")
+        warns.append(tr("Диск доступен только для чтения (NTFS на Mac). Прошивать с него можно, "
+                        "а скачивать прошивки нельзя. Для обеих систем лучше exFAT.",
+                        "The drive is read-only (NTFS on Mac). You can flash from it, "
+                        "but you cannot download firmware to it. exFAT is better for both systems."))
     return warns
 
 
 def human_size(n: float) -> str:
-    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
-        if n < 1024 or unit == "ТБ":
-            return f"{n:.1f} {unit}" if unit not in ("Б", "КБ") else f"{n:.0f} {unit}"
+    units = ("B", "KB", "MB", "GB", "TB") if get_lang() == "en" else ("Б", "КБ", "МБ", "ГБ", "ТБ")
+    small = units[:2]
+    for unit in units:
+        if n < 1024 or unit == units[-1]:
+            return f"{n:.1f} {unit}" if unit not in small else f"{n:.0f} {unit}"
         n /= 1024
-    return f"{n:.1f} ТБ"
+    return f"{n:.1f} {units[-1]}"
 
 
 class DiskKeepAlive:
