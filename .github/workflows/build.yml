@@ -1,0 +1,100 @@
+name: Сборка и выпуск
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            base-devel git make libtool autoconf automake-wrapper pkg-config
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-curl
+            mingw-w64-x86_64-libzip mingw-w64-x86_64-zlib mingw-w64-x86_64-readline
+      - name: Сборка idevicerestore и irecovery
+        shell: msys2 {0}
+        run: ./packaging/build-tools.sh bin/windows
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Сборка программы
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --windowed --name iFlasher `
+            --collect-all customtkinter --collect-all pymobiledevice3 `
+            --add-data "bin/windows:bin/windows" packaging/launch.py
+      - name: Установщик и portable-архив
+        shell: pwsh
+        run: |
+          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0" }
+          choco install innosetup --no-progress -y | Out-Null
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$version packaging\installer.iss
+          Compress-Archive -Path dist\iFlasher\* -DestinationPath dist\iFlasher-Windows-portable.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/iFlasher-Setup-Windows.exe
+            dist/iFlasher-Windows-portable.zip
+
+  macos:
+    needs: test
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install autoconf automake libtool pkg-config cmake || true
+      - name: Сборка idevicerestore и irecovery
+        run: ./packaging/build-tools.sh bin/macos
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Сборка программы
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --windowed --name iFlasher --target-arch x86_64 \
+            --osx-bundle-identifier io.github.iflasher \
+            --collect-all customtkinter --collect-all pymobiledevice3 \
+            --add-data "bin/macos:bin/macos" packaging/launch.py
+      - name: Образ .dmg
+        run: |
+          mkdir -p dmg && cp -R dist/iFlasher.app dmg/ && ln -s /Applications dmg/Applications
+          hdiutil create -volname iFlasher -srcfolder dmg -ov -format UDZO dist/iFlasher-macOS-Intel.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/iFlasher-macOS-Intel.dmg
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: artifacts, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: iFlasher ${{ github.ref_name }}
+          files: artifacts/*
+          body: |
+            **Windows 10/11:** `iFlasher-Setup-Windows.exe` (установщик) или `iFlasher-Windows-portable.zip`.
+            Нужна программа Apple Devices (Microsoft Store) или iTunes.
+
+            **Mac на Intel:** `iFlasher-macOS-Intel.dmg`. При первом запуске: правый клик → «Открыть».

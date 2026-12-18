@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+.tools/
+bin/
+*.zip
+*.spec
+.DS_Store
