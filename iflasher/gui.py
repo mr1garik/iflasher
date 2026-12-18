@@ -18,8 +18,8 @@ from iflasher.battery import (REPAIR_GUIDE, REPLACEMENT_GUIDE, BatteryReport, Le
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
 from iflasher.models import model_name
 from iflasher.restore import (DFU_GUIDE, DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, enter_recovery, exit_recovery, is_cached, preflight,
-                              run_flash)
+                              clear_cache, detect_device, enter_recovery, exit_recovery, is_cached, list_devices,
+                              preflight, run_flash, run_multi_flash)
 from iflasher.storage import human_size, library_warnings
 
 CONFIG = Path.home() / ".iflasher.json"
@@ -939,10 +939,196 @@ class BatteryPage(ctk.CTkFrame):
                          wraplength=660).grid(row=1, column=1, sticky="w", pady=(2, 10), padx=(0, 14))
 
 
+# ---------- страница «Несколько телефонов» ----------
+
+class MultiRow(Card):
+    def __init__(self, master, dev: DeviceState) -> None:
+        super().__init__(master, corner_radius=10)
+        self.dev = dev
+        self.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(self, text=model_name(dev.product_type), font=font(13, True), text_color=TEXT,
+                     width=150, anchor="w").grid(row=0, column=0, rowspan=2, padx=14, pady=10, sticky="w")
+        self.status = ctk.CTkLabel(self, text="Готов", font=font(11), text_color=MUTED, anchor="w")
+        self.status.grid(row=0, column=1, sticky="w", pady=(10, 0))
+        self.bar = ctk.CTkProgressBar(self, height=6, corner_radius=3, progress_color=ACCENT)
+        self.bar.set(0)
+        self.bar.grid(row=1, column=1, sticky="ew", padx=(0, 14), pady=(2, 10))
+        self.badge = Badge(self, dev.ecid_hex or "—", "info")
+        self.badge.grid(row=0, column=2, rowspan=2, padx=14)
+
+    def on(self, kind: str, data) -> None:
+        if kind == "progress":
+            self.bar.set(data.overall)
+            self.status.configure(text=f"{data.step_name} — {data.overall * 100:.0f}%", text_color=TEXT)
+        elif kind == "log":
+            pass
+        elif kind == "done":
+            self.bar.set(1.0)
+            self.status.configure(text="Готово", text_color=BADGE["ok"][1])
+            self.badge.set("✓ готово", "ok")
+        elif kind == "error":
+            self.status.configure(text=str(data), text_color=BADGE["bad"][1])
+            self.badge.set("ошибка", "bad")
+        elif kind == "skip":
+            self.status.configure(text=str(data), text_color=MUTED)
+            self.badge.set("пропущен", "warn")
+
+
+class MultiPage(ctk.CTkFrame):
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.bg = app.bg
+        self.devices: list[DeviceState] = []
+        self.rows: dict[int, MultiRow] = {}
+        self.busy = False
+        self.cancel_requested = False
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        bar.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(bar, text="Несколько телефонов сразу", font=font(15, True), text_color=TEXT).grid(
+            row=0, column=0, sticky="w")
+        ctk.CTkLabel(bar, text="Одновременно:", font=font(11), text_color=MUTED).grid(row=0, column=1, padx=(8, 4))
+        self.parallel = ctk.CTkOptionMenu(bar, values=["1", "2", "3", "4"], width=60, font=font(12),
+                                          fg_color=CARD, button_color=CARD, text_color=TEXT,
+                                          dropdown_fg_color=CARD, dropdown_text_color=TEXT)
+        self.parallel.set("2")
+        self.parallel.grid(row=0, column=2)
+        secondary_button(bar, "Найти телефоны", self.refresh, width=140).grid(row=0, column=3, padx=(8, 0))
+
+        self.info = ctk.CTkLabel(self, text="", font=font(12), text_color=MUTED, anchor="w", justify="left",
+                                 wraplength=760)
+        self.info.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+
+        self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.list.grid(row=2, column=0, sticky="nsew")
+        self.list.grid_columnconfigure(0, weight=1)
+
+        act = ctk.CTkFrame(self, fg_color="transparent")
+        act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        act.grid_columnconfigure(0, weight=1)
+        self.flash_btn = primary_button(act, "Прошить все", lambda: self.flash(Mode.UPDATE))
+        self.flash_btn.grid(row=0, column=0, sticky="ew")
+        self.erase_btn = secondary_button(act, "Восстановить все со сбросом", lambda: self.flash(Mode.ERASE),
+                                          danger=True, width=240)
+        self.erase_btn.grid(row=0, column=1, padx=(8, 0))
+        self.cancel_btn = link_button(self, "Отмена", self.request_cancel)
+        self.cancel_btn.grid(row=4, column=0, sticky="e", pady=(4, 0))
+        self.cancel_btn.grid_remove()
+
+    def on_show(self) -> None:
+        if not self.devices and not self.busy:
+            self.refresh()
+        self.update_info()
+
+    def refresh(self) -> None:
+        self.info.configure(text="Поиск подключённых телефонов…")
+        self.bg.run(list_devices, self.show_devices)
+
+    def show_devices(self, devs: list[DeviceState]) -> None:
+        self.devices = devs
+        for w in self.list.winfo_children():
+            w.destroy()
+        self.rows = {}
+        for i, d in enumerate(devs):
+            row = MultiRow(self.list, d)
+            row.grid(row=i, column=0, sticky="ew", pady=3)
+            if d.ecid:
+                self.rows[d.ecid] = row
+        self.update_info()
+
+    def update_info(self) -> None:
+        n = len(self.devices)
+        fw = self.app.fw_page.selected
+        self.flash_btn.configure(text=f"Прошить все ({n})" if n else "Прошить все")
+        if n == 0:
+            self.info.configure(text="Телефоны не найдены. Подключите несколько iPhone (лучше через USB-хаб "
+                                     "с питанием, разблокированные, с ответом «Доверять») и нажмите «Найти телефоны».")
+        elif not fw:
+            self.info.configure(text=f"Найдено телефонов: {n}. Сначала выберите прошивку на вкладке «Прошивка» — "
+                                     "она будет установлена на все подходящие телефоны.")
+        else:
+            self.info.configure(text=f"Найдено телефонов: {n}. Будет установлена iOS {fw.version} на все, "
+                                     "кому она подходит. Первый телефон распакует прошивку, остальные — быстрее.")
+
+    def request_cancel(self) -> None:
+        if messagebox.askyesno("Отмена", "Прервать? Телефоны, где запись уже началась, останутся в Recovery."):
+            self.cancel_requested = True
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.cancel_requested = False
+        state = "disabled" if busy else "normal"
+        self.flash_btn.configure(state=state)
+        self.erase_btn.configure(state=state)
+        if busy:
+            self.cancel_btn.grid()
+        else:
+            self.cancel_btn.grid_remove()
+
+    def flash(self, mode: Mode) -> None:
+        if self.busy:
+            return
+        fw = self.app.fw_page.selected
+        if not fw:
+            messagebox.showinfo("Несколько", "Сначала выберите прошивку на вкладке «Прошивка».")
+            self.app.show_page("fw")
+            return
+        if not self.devices:
+            messagebox.showinfo("Несколько", "Телефоны не найдены. Нажмите «Найти телефоны».")
+            return
+        fit = [d for d in self.devices if not (d.product_type and not fw.fits(d.product_type)) and d.ecid]
+        if not fit:
+            messagebox.showerror("Несколько", f"Прошивка iOS {fw.version} не подходит ни одному из подключённых.")
+            return
+        signed = self.app.signed
+        if signed is not None and fw.build not in signed:
+            messagebox.showerror("Несколько", f"Apple больше не подписывает iOS {fw.version} — установить нельзя.")
+            return
+        word = "Обновление" if mode is Mode.UPDATE else "ВОССТАНОВЛЕНИЕ СО СБРОСОМ"
+        text = (f"{word} до iOS {fw.version} на {len(fit)} телефон(ах) сразу.\n\n"
+                + ("ВСЕ ДАННЫЕ на этих телефонах будут удалены.\n\n" if mode is Mode.ERASE else "")
+                + "Не отключайте телефоны и компьютер до конца. Начать?")
+        if not messagebox.askyesno(word, text, icon="warning"):
+            return
+        if mode is Mode.ERASE and not messagebox.askyesno("Подтверждение",
+                                                          f"Точно стереть ВСЕ данные на {len(fit)} телефонах?",
+                                                          icon="warning"):
+            return
+        self.set_busy(True)
+        for row in self.rows.values():
+            row.bar.set(0)
+            row.status.configure(text="Ожидание…", text_color=MUTED)
+        devices = list(self.devices)
+        parallel = int(self.parallel.get())
+
+        def on_event(ecid, kind, data):
+            self.bg.ui(self._event, ecid, kind, data)
+
+        def work():
+            run_multi_flash(fw, mode, devices, on_event, max_parallel=parallel,
+                            should_cancel=lambda: self.cancel_requested)
+
+        def done(_):
+            self.set_busy(False)
+            ok = sum(1 for r in self.rows.values() if "готово" in r.badge.cget("text"))
+            messagebox.showinfo("Готово", f"Прошивка завершена. Успешно: {ok} из {len(self.rows)}.")
+
+        self.bg.run(work, done, lambda e: (self.set_busy(False), messagebox.showerror("Ошибка", str(e))))
+
+    def _event(self, ecid, kind, data) -> None:
+        row = self.rows.get(ecid)
+        if row:
+            row.on(kind, data)
+
+
 # ---------- окно ----------
 
 class App(ctk.CTk):
-    TABS = [("device", "Устройство"), ("fw", "Прошивка"), ("battery", "Аккумулятор")]
+    TABS = [("device", "Устройство"), ("fw", "Прошивка"), ("multi", "Несколько"), ("battery", "Аккумулятор")]
 
     def __init__(self) -> None:
         super().__init__(fg_color=BG)
@@ -994,8 +1180,10 @@ class App(ctk.CTk):
         content.grid_rowconfigure(0, weight=1)
         self.device_page = DevicePage(content, self)
         self.fw_page = FirmwarePage(content, self)
+        self.multi_page = MultiPage(content, self)
         self.battery_page = BatteryPage(content, self)
-        self.pages = {"device": self.device_page, "fw": self.fw_page, "battery": self.battery_page}
+        self.pages = {"device": self.device_page, "fw": self.fw_page, "multi": self.multi_page,
+                      "battery": self.battery_page}
         for p in self.pages.values():
             p.grid(row=0, column=0, sticky="nsew")
 
@@ -1005,6 +1193,8 @@ class App(ctk.CTk):
 
     def show_page(self, key: str) -> None:
         self.pages[key].tkraise()
+        if key == "multi":
+            self.multi_page.on_show()
         for k, b in self.nav.items():
             active = k == key
             b.configure(fg_color=ACCENT_SOFT if active else "transparent", font=font(13, active),

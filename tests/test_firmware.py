@@ -306,3 +306,36 @@ def test_is_cached_and_listing(tmp_path):
     names = [n for n, _ in restore.cached_firmwares(cache)]
     assert fw.path.stem in names
     assert restore.is_cached(inspect_ipsw(make_ipsw(tmp_path / "stored.ipsw", os_stored=True)), tmp_path / "empty")
+
+
+# ---------- прошивка нескольких телефонов ----------
+
+def test_run_multi_flash_parallel(tmp_path, monkeypatch):
+    tool = tmp_path / "idevicerestore"
+    tool.write_text("#!/bin/sh\necho \"$@\" >> \"$(dirname \"$0\")/calls.txt\"\necho 'progress: 4 1.000000'\n")
+    tool.chmod(0o755)
+    monkeypatch.setattr(restore, "find_tool", lambda name: str(tool))
+    fw = inspect_ipsw(make_ipsw(tmp_path / "fw.ipsw"))  # os_stored → is_cached сразу True
+    devs = [DeviceState(mode="Normal", product_type="iPhone14,5", ecid=0x11),
+            DeviceState(mode="Normal", product_type="iPhone14,5", ecid=0x22),
+            DeviceState(mode="Normal", product_type="iPhone16,1", ecid=0x33)]  # другая модель → skip
+    events = []
+    restore.run_multi_flash(fw, Mode.UPDATE, devs, lambda e, k, d: events.append((e, k)),
+                            cache_dir=tmp_path / "cache", max_parallel=2)
+    done = {e for e, k in events if k == "done"}
+    skip = {e for e, k in events if k == "skip"}
+    assert done == {0x11, 0x22}        # оба подходящих прошиты
+    assert skip == {0x33}              # неподходящая модель пропущена
+    calls = (tmp_path / "cache" if False else tmp_path).glob("**/calls.txt")
+    text = next(calls).read_text()
+    assert "0x11" in text and "0x22" in text and "0x33" not in text
+
+
+def test_run_multi_flash_skips_no_ecid(tmp_path, monkeypatch):
+    monkeypatch.setattr(restore, "find_tool", lambda name: "/fake/idevicerestore")
+    fw = inspect_ipsw(make_ipsw(tmp_path / "fw.ipsw"))
+    devs = [DeviceState(mode="Recovery", product_type="iPhone14,5", ecid=None)]
+    events = []
+    restore.run_multi_flash(fw, Mode.UPDATE, devs, lambda e, k, d: events.append(k),
+                            cache_dir=tmp_path / "cache")
+    assert events == ["skip"]

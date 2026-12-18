@@ -12,6 +12,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -98,13 +100,13 @@ def parse_irecovery_query(output: str) -> Optional[DeviceState]:
     return DeviceState(mode=mode, product_type=values.get("PRODUCT"), ecid=ecid, name=values.get("NAME"))
 
 
-async def _normal_mode_state() -> Optional[DeviceState]:
+async def _normal_mode_state(serial: Optional[str] = None) -> Optional[DeviceState]:
     try:
         from pymobiledevice3.lockdown import create_using_usbmux
     except ImportError:
         return None
     try:
-        lockdown = await create_using_usbmux()
+        lockdown = await create_using_usbmux(serial=serial)
     except Exception:
         return None
     try:
@@ -142,6 +144,36 @@ def detect_device() -> Optional[DeviceState]:
         except (subprocess.TimeoutExpired, OSError):
             return None
     return None
+
+
+async def _list_all() -> list[DeviceState]:
+    try:
+        from pymobiledevice3.usbmux import list_devices as usbmux_list
+    except ImportError:
+        return []
+    try:
+        muxs = usbmux_list()
+    except Exception:
+        return []
+    serials = []
+    for m in muxs:
+        s = getattr(m, "serial", None) or getattr(m, "udid", None)
+        if s and s not in serials:
+            serials.append(s)
+    states = []
+    for s in serials:
+        st = await _normal_mode_state(s)
+        if st:
+            states.append(st)
+    return states
+
+
+def list_devices() -> list[DeviceState]:
+    """Все подключённые по USB iPhone в обычном режиме (для прошивки нескольких сразу)."""
+    try:
+        return asyncio.run(_list_all())
+    except Exception:
+        return []
 
 
 # ---------- проверки перед прошивкой ----------
@@ -387,6 +419,68 @@ def run_flash(fw: IpswInfo, mode: Mode, device: DeviceState,
         if keepalive.lost:
             hint = "Пропал доступ к диску с прошивкой (отключился внешний диск?). " + hint
         raise FlashError(f"{hint}\n{RECOVERY_HINT}")
+
+
+# ---------- прошивка нескольких телефонов сразу ----------
+
+MultiEvent = Callable[[int, str, object], None]  # (ecid, kind, data): kind = progress|log|done|error|skip
+
+
+def run_multi_flash(fw: IpswInfo, mode: Mode, devices: list[DeviceState], on_event: MultiEvent,
+                    cache_dir: Optional[Path] = None, max_parallel: int = 2,
+                    should_cancel: Callable[[], bool] = lambda: False,
+                    extract_timeout: float = 1800.0) -> None:
+    """Шьёт несколько телефонов параллельно одной прошивкой.
+
+    Экономит время и диск: прошивка распаковывается один раз (общий кэш), первый телефон
+    её распаковывает, остальные стартуют уже на готовом кэше. Одновременно работает не
+    больше max_parallel телефонов — чтобы не перегрузить USB и процессор на слабом ПК.
+    Каждый телефон адресуется по своему ECID (-i), поэтому процессы не мешают друг другу.
+    """
+    cache_dir = cache_dir or choose_cache_dir(fw)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    targets = [d for d in devices if not (d.product_type and not fw.fits(d.product_type)) and d.ecid]
+    for d in devices:
+        if d not in targets:
+            on_event(d.ecid or 0, "skip", "Прошивка не подходит для этой модели" if d.product_type
+                     else "У телефона не определён ECID")
+    if not targets:
+        return
+
+    sem = threading.Semaphore(max(1, max_parallel))
+    threads: list[threading.Thread] = []
+
+    def worker(dev: DeviceState) -> None:
+        with sem:
+            if should_cancel():
+                return
+            try:
+                run_flash(fw, mode, dev,
+                          lambda ev, e=dev.ecid: on_event(e, "progress", ev),
+                          lambda line, e=dev.ecid: on_event(e, "log", line),
+                          cache_dir, should_cancel, keep_cache=True)
+                on_event(dev.ecid, "done", None)
+            except FlashError as err:
+                on_event(dev.ecid, "error", str(err))
+            except Exception as err:  # noqa: BLE001
+                on_event(dev.ecid, "error", str(err))
+
+    # первый телефон распаковывает прошивку; остальные ждут готового кэша
+    first, rest = targets[0], targets[1:]
+    t0 = threading.Thread(target=worker, args=(first,), daemon=True)
+    t0.start()
+    threads.append(t0)
+    deadline = time.monotonic() + extract_timeout
+    while rest and not is_cached(fw, cache_dir) and not should_cancel() and time.monotonic() < deadline:
+        time.sleep(1.0)
+    for dev in rest:
+        if should_cancel():
+            break
+        t = threading.Thread(target=worker, args=(dev,), daemon=True)
+        t.start()
+        threads.append(t)
+    for t in threads:
+        t.join()
 
 
 # ---------- Recovery ----------
