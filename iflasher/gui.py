@@ -24,6 +24,23 @@ from iflasher.storage import human_size, library_warnings
 
 CONFIG = Path.home() / ".iflasher.json"
 
+ABOUT_TEXT = f"""\
+iFlasher {__version__}
+
+Утилита для обслуживания iPhone: прошивка iOS (обновление с сохранением данных и
+восстановление со сбросом), прошивка нескольких телефонов сразу, Recovery/DFU,
+диагностика и замена аккумулятора. Для Windows и Mac.
+
+Прошивку выполняют открытые утилиты проекта libimobiledevice
+(idevicerestore, irecovery).
+
+iFlasher — независимый проект, не связан с Apple Inc.
+iPhone и iOS — товарные знаки Apple Inc.
+
+Другие проекты:
+  • (укажите здесь названия и ссылки на ваши другие проекты)
+"""
+
 # ---------- оформление: простой чёрно-белый, (светлая тема, тёмная тема) ----------
 BG = ("#FAFAFA", "#121212")
 SIDEBAR = ("#FFFFFF", "#171717")
@@ -1162,6 +1179,8 @@ class App(ctk.CTk):
                                        selected_color=CARD, selected_hover_color=CARD, height=30)
         theme.set({"light": "Светлая", "dark": "Тёмная"}.get(self.cfg.get("theme"), "Авто"))
         theme.pack(side="right", padx=16)
+        link_button(top, "О программе", lambda: InfoDialog(self, "О программе", ABOUT_TEXT)).pack(
+            side="right", padx=(0, 4))
 
         # полоса устройства (видна всегда)
         strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=44, border_width=0)
