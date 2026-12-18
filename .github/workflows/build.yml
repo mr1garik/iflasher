@@ -42,19 +42,16 @@ jobs:
           pyinstaller --noconfirm --windowed --name iFlasher `
             --collect-all customtkinter --collect-all pymobiledevice3 `
             --add-data "bin/windows:bin/windows" packaging/launch.py
-      - name: Установщик и portable-архив
+      - name: Установщик
         shell: pwsh
         run: |
           $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0" }
           choco install innosetup --no-progress -y | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$version packaging\installer.iss
-          Compress-Archive -Path dist\iFlasher\* -DestinationPath dist\iFlasher-Windows-portable.zip
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: |
-            dist/iFlasher-Setup-Windows.exe
-            dist/iFlasher-Windows-portable.zip
+          path: dist/iFlasher-Setup-Windows.exe
 
   macos:
     needs: test
@@ -94,7 +91,7 @@ jobs:
           name: iFlasher ${{ github.ref_name }}
           files: artifacts/*
           body: |
-            **Windows 10/11:** `iFlasher-Setup-Windows.exe` (установщик) или `iFlasher-Windows-portable.zip`.
+            **Windows 10/11:** `iFlasher-Setup-Windows.exe` — установщик, ставится как обычная программа.
             Нужна программа Apple Devices (Microsoft Store) или iTunes.
 
             **Mac на Intel:** `iFlasher-macOS-Intel.dmg`. При первом запуске: правый клик → «Открыть».
