@@ -107,6 +107,96 @@ def mono(size: int = 12) -> ctk.CTkFont:
     return ctk.CTkFont(family="Courier", size=size)
 
 
+# ---------- линейные иконки на холсте (без PIL/ImageTk — надёжно в сборке) ----------
+
+_ICON_TONES = {"text": TEXT, "muted": MUTED, "accent": ACCENT, "on_accent": ACCENT_TEXT}
+
+
+class Icon(ctk.CTkCanvas):
+    """Линейная иконка, нарисованная примитивами Tk. bg подгоняется под фон родителя."""
+
+    def __init__(self, master, name: str, size: int = 18, tone: str = "text", bg=CARD) -> None:
+        self._bg = bg
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0)
+        self.name, self.size, self.tone = name, size, tone
+        self.after(0, self.draw)
+
+    def _scale(self) -> float:
+        try:
+            return ctk.ScalingTracker.get_widget_scaling(self)
+        except Exception:
+            return 1.0
+
+    def set_tone(self, tone: str) -> None:
+        self.tone = tone
+        self.draw()
+
+    def set_bg(self, bg) -> None:
+        self._bg = bg
+        self.draw()
+
+    def draw(self) -> None:
+        if not self.winfo_exists():
+            return
+        i = 0 if ctk.get_appearance_mode() == "Light" else 1
+        s = self._scale()
+        S = int(self.size * s)
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        bg = self._bg[i] if isinstance(self._bg, (list, tuple)) else self._bg
+        self.configure(width=S, height=S, bg=bg)
+        col = _ICON_TONES[self.tone][i]
+        w = max(2, int(round(S * 0.09)))
+        p = S * 0.2
+        c = self
+
+        def L(*pts):
+            c.create_line(*pts, fill=col, width=w, capstyle="round", joinstyle="round")
+
+        def O(x1, y1, x2, y2):
+            c.create_oval(x1, y1, x2, y2, outline=col, width=w)
+
+        def RR(x1, y1, x2, y2, r):
+            c.create_polygon(_rr_pts(x1, y1, x2, y2, r), outline=col, fill="", width=w, smooth=True)
+
+        n = self.name
+        if n == "phone":
+            RR(S * 0.3, p * 0.7, S * 0.7, S - p * 0.7, S * 0.08)
+            L(S * 0.44, S - p, S * 0.56, S - p)
+        elif n == "download":
+            L(S / 2, p * 0.8, S / 2, S * 0.62)
+            L(S * 0.34, S * 0.46, S / 2, S * 0.62, S * 0.66, S * 0.46)
+            L(p, S - p * 0.9, S - p, S - p * 0.9)
+        elif n == "layers":
+            L(S / 2, p * 0.75, S - p * 0.7, S * 0.4, S / 2, S * 0.56, p * 0.7, S * 0.4, S / 2, p * 0.75)
+            L(p * 0.7, S * 0.58, S / 2, S * 0.74, S - p * 0.7, S * 0.58)
+            L(p * 0.7, S * 0.74, S / 2, S * 0.9, S - p * 0.7, S * 0.74)
+        elif n == "battery":
+            RR(p * 0.8, S * 0.35, S * 0.82, S * 0.65, S * 0.05)
+            c.create_rectangle(S * 0.85, S * 0.45, S * 0.92, S * 0.55, fill=col, outline="")
+        elif n == "refresh":
+            c.create_arc(p, p, S - p, S - p, start=50, extent=265, outline=col, width=w, style="arc")
+            L(S - p * 1.15, p * 0.75, S - p * 0.7, p * 1.15, S - p * 1.45, p * 1.35)
+        elif n == "info":
+            O(p, p, S - p, S - p)
+            c.create_oval(S / 2 - w * 0.7, S * 0.33 - w * 0.7, S / 2 + w * 0.7, S * 0.33 + w * 0.7,
+                          fill=col, outline="")
+            L(S / 2, S * 0.46, S / 2, S * 0.7)
+        elif n == "arrow":
+            L(p, S / 2, S - p, S / 2)
+            L(S * 0.58, S * 0.32, S - p, S / 2, S * 0.58, S * 0.68)
+        elif n == "plus":
+            L(S / 2, p, S / 2, S - p)
+            L(p, S / 2, S - p, S / 2)
+
+
+def _rr_pts(x1, y1, x2, y2, r):
+    return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+
+
 def load_config() -> dict[str, Any]:
     try:
         return json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -191,6 +281,23 @@ def link_button(master, text, command):
                          fg_color="transparent", hover_color=HOVER, text_color=MUTED, width=10)
 
 
+def section_head(master, text: str, **kw):
+    """Единый заголовок раздела: маленькие ПРОПИСНЫЕ приглушённые буквы (как в iActivator)."""
+    return ctk.CTkLabel(master, text=text.upper(), font=font(10, True), text_color=MUTED,
+                        anchor="w", **kw)
+
+
+class StatusDot(ctk.CTkLabel):
+    """Единый кружок статуса: ● в цвете уровня (зелёный/жёлтый/красный/серый)."""
+
+    def __init__(self, master, kind: str = "info") -> None:
+        super().__init__(master, text="●", font=font(12), width=14,
+                         text_color=BADGE.get(kind, BADGE["info"])[1])
+
+    def set(self, kind: str) -> None:
+        self.configure(text_color=BADGE.get(kind, BADGE["info"])[1])
+
+
 class InfoDialog(ctk.CTkToplevel):
     def __init__(self, master, title: str, text: str) -> None:
         super().__init__(master)
@@ -247,17 +354,16 @@ class ProjectCard(ctk.CTkFrame):
 
 
 class ActionTile(ctk.CTkFrame):
-    """Кликабельная плитка действия: значок-символ, название, подпись и стрелка."""
+    """Кликабельная плитка действия: линейная иконка, название, подпись и стрелка."""
 
-    def __init__(self, master, symbol: str, title: str, subtitle: str, command: Callable[[], None]) -> None:
+    def __init__(self, master, icon_name: str, title: str, subtitle: str, command: Callable[[], None]) -> None:
         super().__init__(master, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
         self.command = command
         self.grid_columnconfigure(1, weight=1)
-        icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT_SOFT)
-        icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
-        icon.grid_propagate(False)
-        ctk.CTkLabel(icon, text=symbol, font=font(18, True), text_color=ACCENT).place(
-            relx=0.5, rely=0.46, anchor="center")
+        box = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT_SOFT)
+        box.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+        box.grid_propagate(False)
+        Icon(box, icon_name, 20, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
         ctk.CTkLabel(self, text=title, font=font(14, True), text_color=TEXT, anchor="w").grid(
             row=0, column=1, sticky="sw", pady=(12, 0))
         ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w", justify="left").grid(
@@ -282,6 +388,42 @@ class ActionTile(ctk.CTkFrame):
             self.command()
         except Exception:  # noqa: BLE001
             pass
+
+
+class TabButton(ctk.CTkFrame):
+    """Вкладка верхнего меню: линейная иконка + подпись, активная подсвечена."""
+
+    def __init__(self, master, icon_name: str, text: str, command: Callable[[], None],
+                 base_bg=SIDEBAR) -> None:
+        super().__init__(master, fg_color="transparent", corner_radius=8)
+        self.command = command
+        self.base_bg = base_bg
+        self.active = False
+        self.ic = Icon(self, icon_name, 17, "text", bg=base_bg)
+        self.ic.grid(row=0, column=0, padx=(10, 5), pady=6)
+        self.lbl = ctk.CTkLabel(self, text=text, font=font(13), text_color=TEXT)
+        self.lbl.grid(row=0, column=1, padx=(0, 12))
+        for w in (self, self.ic, self.lbl):
+            w.bind("<Button-1>", lambda _e: self.command())
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self._hover(False))
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass
+
+    def set_active(self, on: bool) -> None:
+        self.active = on
+        self.configure(fg_color=ACCENT_SOFT if on else "transparent")
+        self.lbl.configure(text_color=ACCENT if on else TEXT, font=font(13, on))
+        self.ic.set_tone("accent" if on else "text")
+        self.ic.set_bg(ACCENT_SOFT if on else self.base_bg)
+
+    def _hover(self, on: bool) -> None:
+        if self.active:
+            return
+        self.configure(fg_color=HOVER if on else "transparent")
+        self.ic.set_bg(HOVER if on else self.base_bg)
 
 
 class AboutDialog(ctk.CTkToplevel):
@@ -594,19 +736,19 @@ class DevicePage(ctk.CTkFrame):
                 relx=0.5, rely=0.46, anchor="center")
             ctk.CTkLabel(steps, text=t, font=font(12), text_color=TEXT, anchor="w", justify="left").grid(
                 row=i, column=1, sticky="w", padx=(0, 14))
-        ctk.CTkLabel(w, text=tr("Или сразу к задаче", "Or jump to a task"), font=font(11, True),
-                     text_color=MUTED, anchor="w").grid(row=3, column=0, sticky="w", pady=(0, 8))
+        section_head(w, tr("Или сразу к задаче", "Or jump to a task")).grid(
+            row=3, column=0, sticky="w", pady=(0, 8))
         tiles = ctk.CTkFrame(w, fg_color="transparent")
         tiles.grid(row=4, column=0, sticky="ew")
         tiles.grid_columnconfigure(0, weight=1)
-        items = [("\u21c4", tr("Прошить iPhone", "Flash iPhone"),
+        items = [("download", tr("Прошить iPhone", "Flash iPhone"),
                   tr("Обновить или восстановить iOS", "Update or restore iOS"), "fw"),
-                 ("\u2630", tr("Несколько устройств", "Several devices"),
+                 ("layers", tr("Несколько устройств", "Several devices"),
                   tr("Прошить партию телефонов сразу", "Flash a batch of phones at once"), "multi"),
-                 ("\u25d4", tr("Аккумулятор", "Battery"),
+                 ("battery", tr("Аккумулятор", "Battery"),
                   tr("Состояние, износ и замена", "Health, wear and replacement"), "battery")]
-        for i, (sym, title, sub, key) in enumerate(items):
-            ActionTile(tiles, sym, title, sub, lambda k=key: self.app.show_page(k)).grid(
+        for i, (ic, title, sub, key) in enumerate(items):
+            ActionTile(tiles, ic, title, sub, lambda k=key: self.app.show_page(k)).grid(
                 row=i, column=0, sticky="ew", pady=4)
         return w
 
@@ -627,8 +769,11 @@ class DevicePage(ctk.CTkFrame):
         self.info.grid()
         self.hint.grid()
         self.phone.render(d.product_type, f"iOS {d.ios_version}" if d.ios_version else "", connected=True)
-        self.name.configure(text=d.name or model_name(d.product_type))
-        self.model.configure(text=model_name(d.product_type))
+        mname = model_name(d.product_type)
+        title = d.name or mname
+        self.name.configure(text=title)
+        # не дублируем: подпись с моделью показываем, только если она отличается от названия
+        self.model.configure(text="" if title == mname else mname)
         Badge(self.badges, tr("Обычный режим", "Normal mode") if d.mode == "Normal"
               else tr(f"Режим {d.mode}", f"{d.mode} mode"),
               "ok" if d.mode == "Normal" else "warn").pack(side="left", padx=3)
@@ -1172,16 +1317,22 @@ class BatteryPage(ctk.CTkFrame):
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text=tr("Аккумулятор", "Battery"), font=font(15, True), text_color=TEXT).grid(
             row=0, column=0, sticky="w")
+        self.status_dot = StatusDot(bar, "info")
+        self.status_dot.grid(row=0, column=1, padx=(0, 4))
         self.verdict = Badge(bar, tr("не проверено", "not checked"), "info")
-        self.verdict.grid(row=0, column=1, padx=8)
+        self.verdict.grid(row=0, column=2, padx=(0, 8))
         link_button(bar, tr("Сообщение об АКБ", "Battery message"),
                     lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
-                                       repair_guide())).grid(row=0, column=2)
+                                       repair_guide())).grid(row=0, column=3)
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
-        self.check_btn.grid(row=0, column=3, padx=(8, 0))
+        self.check_btn.grid(row=0, column=4, padx=(8, 0))
 
         self.table = KVTable(self, tr("Показатели", "Readings"))
         self.table.grid(row=1, column=0, sticky="ew")
+
+        # пустое состояние — пока не нажали «Проверить» (в строке результатов, под карточкой замены)
+        self.empty = self._build_empty(self)
+        self.empty.grid(row=3, column=0, sticky="nsew")
 
         # блок замены
         repl = Card(self)
@@ -1210,6 +1361,37 @@ class BatteryPage(ctk.CTkFrame):
         self.findings = ctk.CTkScrollableFrame(self, fg_color="transparent", label_text="")
         self.findings.grid(row=3, column=0, sticky="nsew")
         self.findings.grid_columnconfigure(0, weight=1)
+
+        self._show_empty(True)
+
+    def _build_empty(self, master) -> ctk.CTkFrame:
+        w = ctk.CTkFrame(master, fg_color="transparent")
+        inner = ctk.CTkFrame(w, fg_color="transparent")
+        inner.place(relx=0.5, rely=0.42, anchor="center")
+        box = ctk.CTkFrame(inner, width=72, height=72, corner_radius=20, fg_color=ACCENT_SOFT)
+        box.grid(row=0, column=0, pady=(0, 14))
+        box.grid_propagate(False)
+        Icon(box, "battery", 34, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(inner, text=tr("Проверьте аккумулятор", "Check the battery"),
+                     font=font(18, True), text_color=TEXT).grid(row=1, column=0)
+        ctk.CTkLabel(inner, text=tr("Подключите iPhone и нажмите «Проверить» — покажем здоровье,\n"
+                                    "циклы, ёмкость и привязку батареи.",
+                                    "Connect an iPhone and press \u00abCheck\u00bb — we'll show health,\n"
+                                    "cycles, capacity and battery pairing."),
+                     font=font(12), text_color=MUTED, justify="center").grid(row=2, column=0, pady=(6, 16))
+        primary_button(inner, tr("Проверить", "Check"), self.refresh, width=160).grid(row=3, column=0)
+        return w
+
+    def _show_empty(self, empty: bool) -> None:
+        if empty:
+            self.table.grid_remove()
+            self.findings.grid_remove()
+            self.grid_rowconfigure(3, weight=1)
+            self.empty.grid()
+        else:
+            self.empty.grid_remove()
+            self.table.grid()
+            self.findings.grid()
 
     def refresh(self) -> None:
         from iflasher.device import read_battery_report
@@ -1258,6 +1440,8 @@ class BatteryPage(ctk.CTkFrame):
                    Level.WARNING: (tr("Обратите внимание", "Take note"), "warn"),
                    Level.PROBLEM: (tr("Найдены проблемы", "Problems found"), "bad")}[worst]
         self.verdict.set(*verdict)
+        self.status_dot.set(verdict[1])
+        self._show_empty(False)
 
         def f(v, s=""):
             if v is None:
@@ -1606,6 +1790,7 @@ class MultiPage(ctk.CTkFrame):
 # ---------- окно ----------
 
 TAB_KEYS = ["device", "fw", "multi", "battery"]
+TAB_ICONS = {"device": "phone", "fw": "download", "multi": "layers", "battery": "battery"}
 
 
 def _tab_label(key: str) -> str:
@@ -1641,10 +1826,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 20))
         self.nav = {}
         for key in TAB_KEYS:
-            b = ctk.CTkButton(top, text=_tab_label(key), height=34, corner_radius=8, font=font(13),
-                              fg_color="transparent", hover_color=HOVER, text_color=TEXT,
-                              command=lambda k=key: self.show_page(k), width=10)
-            b.pack(side="left", padx=2, pady=9)
+            b = TabButton(top, TAB_ICONS[key], _tab_label(key), lambda k=key: self.show_page(k))
+            b.pack(side="left", padx=2, pady=8)
             self.nav[key] = b
         theme = ctk.CTkSegmentedButton(top, values=[tr("Авто", "Auto"), tr("Светлая", "Light"),
                                                     tr("Тёмная", "Dark")], command=self.set_theme,
@@ -1717,16 +1900,24 @@ class App(ctk.CTk):
         if key == "multi":
             self.multi_page.on_show()
         for k, b in self.nav.items():
-            active = k == key
-            b.configure(fg_color=ACCENT_SOFT if active else "transparent", font=font(13, active),
-                        text_color=ACCENT if active else TEXT)
+            b.set_active(k == key)
 
     def set_theme(self, value: str) -> None:
         mode = {self._theme_labels["light"]: "light", self._theme_labels["dark"]: "dark"}.get(value, "system")
         ctk.set_appearance_mode(mode)
         self.cfg["theme"] = mode
         save_config(self.cfg)
-        self.after(50, self.device_page.phone.draw)  # перерисовать телефон под новую тему
+        self.after(50, self._refresh_canvases)  # канвас-иконки/телефон не слышат смену темы
+
+    def _refresh_canvases(self, widget=None) -> None:
+        widget = widget or self
+        for ch in widget.winfo_children():
+            if isinstance(ch, (Icon, PhoneVisual)):
+                try:
+                    ch.draw()
+                except tk.TclError:
+                    pass
+            self._refresh_canvases(ch)
 
     def refresh_device(self) -> None:
         self.strip_text.configure(text=tr("Поиск устройства…", "Searching for device…"))
