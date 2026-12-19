@@ -395,30 +395,47 @@ class PhoneVisual(ctk.CTkCanvas):
         except tk.TclError:
             return
         c.configure(width=W, height=H, bg=ACCENT_SOFT[i])
-        frame = TEXT[i] if self.connected else MUTED[i]
-        screen = ("#F3F3F5", "#0E0E0E")[i]
-        on_screen = TEXT[i] if self.connected else MUTED[i]
-        m = int(3 * s)
-        _round_rect(c, m, m, W - m, H - m, int(26 * s), fill=frame)                 # корпус
-        pad = int(7 * s)
-        _round_rect(c, m + pad, m + pad, W - m - pad, H - m - pad, int(20 * s), fill=screen)  # экран
+
+        # Палитра «титан» в ч/б: металлическая рамка, тёмный экран, тёмный остров.
+        rail = ("#B9B9BF", "#45454C")[i]
+        rail_in = ("#9C9CA4", "#2A2A2E")[i]
+        screen = (("#F4F4F6", "#0B0B0C")[i] if self.connected else ("#ECECEE", "#151515")[i])
+        ink = TEXT[i] if self.connected else MUTED[i]
+        notch = ("#111113", "#000000")[i]
+
+        def R(x1, y1, x2, y2, r, **kw):
+            _round_rect(c, int(x1), int(y1), int(x2), int(y2), int(r), **kw)
+
+        bw = max(2, int(3 * s))     # толщина боковых кнопок
+        m = int(9 * s)              # отступ корпуса (есть место под кнопки)
+
+        # боковые кнопки
+        R(m - bw, H * 0.29, m + s, H * 0.29 + 13 * s, 2 * s, fill=rail_in)              # действие/бесшумный
+        R(m - bw, H * 0.40, m + s, H * 0.40 + 25 * s, 2 * s, fill=rail_in)              # громкость +
+        R(m - bw, H * 0.40 + 31 * s, m + s, H * 0.40 + 55 * s, 2 * s, fill=rail_in)     # громкость −
+        R(W - m - s, H * 0.35, W - m + bw, H * 0.35 + 40 * s, 2 * s, fill=rail_in)      # питание
+
+        # корпус (титановая рамка) и экран
+        R(m, m, W - m, H - m, 30 * s, fill=rail, outline=rail_in, width=max(1, int(s)))
+        pad = int(5 * s)
+        R(m + pad, m + pad, W - m - pad, H - m - pad, 24 * s, fill=screen)
+
         cx = W // 2
         face = phone_face(self.product)
         if face == "home":
-            c.create_oval(cx - int(13 * s), H - int(26 * s), cx + int(13 * s), H - int(2 * s),
-                          outline=frame, width=int(2 * s))
+            c.create_oval(cx - int(12 * s), H - m - int(27 * s), cx + int(12 * s), H - m - int(5 * s),
+                          outline=rail, width=max(2, int(2 * s)))                       # кнопка Домой
         elif face == "island":
-            _round_rect(c, cx - int(22 * s), m + pad + int(10 * s), cx + int(22 * s), m + pad + int(24 * s),
-                        int(7 * s), fill=frame)  # динамический остров
+            R(cx - 20 * s, m + pad + 9 * s, cx + 20 * s, m + pad + 22 * s, 7 * s, fill=notch)  # Dynamic Island
         else:
-            _round_rect(c, cx - int(26 * s), m, cx + int(26 * s), m + pad + int(13 * s),
-                        int(9 * s), fill=frame)  # чёлка
+            R(cx - 26 * s, m + pad - s, cx + 26 * s, m + pad + 12 * s, 8 * s, fill=notch)      # чёлка
+
         name = model_name(self.product) if self.connected else tr("Нет устройства", "No device")
-        c.create_text(cx, H // 2 - int(8 * s), text=name, fill=on_screen,
-                      font=("", max(9, int(11 * s)), "bold"), width=W - int(30 * s), justify="center")
+        c.create_text(cx, H // 2 - int(6 * s), text=name, fill=ink,
+                      font=(UI_FONT, max(9, int(11 * s)), "bold"), width=W - int(34 * s), justify="center")
         if self.connected and self.title:
             c.create_text(cx, H // 2 + int(14 * s), text=self.title, fill=MUTED[i],
-                          font=("", max(7, int(9 * s))), width=W - int(30 * s), justify="center")
+                          font=(UI_FONT, max(7, int(9 * s))), width=W - int(34 * s), justify="center")
 
 
 class KVTable(Card):
