@@ -2,6 +2,7 @@ name: Сборка и выпуск
 
 on:
   push:
+    branches: [main]
     tags: ["v*"]
   workflow_dispatch:
 
@@ -9,17 +10,31 @@ permissions:
   contents: write
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        shell: bash
+        run: |
+          V=$(python3 -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('iflasher/__init__.py').read()).group(1))")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          echo "Версия: $V"
+
   test:
+    needs: version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install -r requirements.txt
-      - run: pytest -q
+      - run: python -m pytest -q
 
   windows:
-    needs: test
+    needs: [version, test]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +60,7 @@ jobs:
       - name: Установщик
         shell: pwsh
         run: |
-          $version = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "0.0.0" }
+          $version = "${{ needs.version.outputs.version }}"
           choco install innosetup --no-progress -y | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$version packaging\installer.iss
       - uses: actions/upload-artifact@v4
@@ -54,7 +69,7 @@ jobs:
           path: dist/iFlasher-Setup-Windows.exe
 
   macos:
-    needs: test
+    needs: [version, test]
     runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
@@ -80,18 +95,22 @@ jobs:
           path: dist/iFlasher-macOS-Intel.dmg
 
   release:
-    if: github.ref_type == 'tag'
-    needs: [windows, macos]
+    # Публикуем релиз с файлами автоматически при пуше в main или по тегу v*.
+    if: github.event_name != 'pull_request'
+    needs: [version, windows, macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with: { path: artifacts, merge-multiple: true }
       - uses: softprops/action-gh-release@v2
         with:
-          name: iFlasher ${{ github.ref_name }}
+          tag_name: v${{ needs.version.outputs.version }}
+          name: iFlasher v${{ needs.version.outputs.version }}
           files: artifacts/*
           body: |
             **Windows 10/11:** `iFlasher-Setup-Windows.exe` — установщик, ставится как обычная программа.
             Нужна программа Apple Devices (Microsoft Store) или iTunes.
 
             **Mac на Intel:** `iFlasher-macOS-Intel.dmg`. При первом запуске: правый клик → «Открыть».
+
+            Интерфейс на русском и английском (переключатель RU/EN). / UI in Russian and English (RU/EN switch).
