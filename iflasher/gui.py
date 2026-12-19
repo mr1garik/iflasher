@@ -45,7 +45,7 @@ iFlasher — независимый проект, не связан с Apple Inc
 iPhone и iOS — товарные знаки Apple Inc.
 
 Другие проекты:
-  • (укажите здесь названия и ссылки на ваши другие проекты)
+  • iActivator — https://github.com/mr1garik/iActivator
 """,
         f"""\
 iFlasher {__version__}
@@ -61,7 +61,7 @@ iFlasher is an independent project, not affiliated with Apple Inc.
 iPhone and iOS are trademarks of Apple Inc.
 
 Other projects:
-  • (list the names and links to your other projects here)
+  • iActivator — https://github.com/mr1garik/iActivator
 """,
     )
 
