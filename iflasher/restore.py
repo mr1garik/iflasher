@@ -529,6 +529,95 @@ def run_multi_flash(fw: IpswInfo, mode: Mode, devices: list[DeviceState], on_eve
         t.join()
 
 
+# ---------- прошивка с индивидуальным планом на каждый телефон ----------
+
+# План на один телефон: (устройство, прошивка, режим). Режим None — пропустить.
+FlashPlan = tuple[DeviceState, IpswInfo, Mode]
+
+
+def run_flash_plans(plans: list[FlashPlan], on_event: MultiEvent,
+                    max_parallel: int = 2, should_cancel: Callable[[], bool] = lambda: False,
+                    extract_timeout: float = 1800.0) -> None:
+    """Шьёт несколько телефонов, у каждого — своя прошивка и свой режим.
+
+    Телефоны с одинаковой прошивкой делят общий кэш: первый её распаковывает,
+    остальные той же версии стартуют на готовом кэше. Разные прошивки — разные
+    кэши. Одновременно работает не больше max_parallel телефонов.
+    """
+    targets: list[FlashPlan] = []
+    for dev, fw, mode in plans:
+        if not dev.ecid:
+            on_event(dev.ecid or 0, "skip", tr("У телефона не определён ECID", "Phone has no detected ECID"))
+            continue
+        if dev.product_type and not fw.fits(dev.product_type):
+            on_event(dev.ecid, "skip", tr("Прошивка не подходит для этой модели",
+                                          "Firmware does not fit this model"))
+            continue
+        targets.append((dev, fw, mode))
+    if not targets:
+        return
+
+    sem = threading.Semaphore(max(1, max_parallel))
+    caches: dict[str, Path] = {}
+
+    def cache_for(fw: IpswInfo) -> Path:
+        cd = caches.get(str(fw.path))
+        if cd is None:
+            cd = choose_cache_dir(fw)
+            cd.mkdir(parents=True, exist_ok=True)
+            caches[str(fw.path)] = cd
+        return cd
+
+    threads: list[threading.Thread] = []
+
+    def worker(dev: DeviceState, fw: IpswInfo, mode: Mode) -> None:
+        with sem:
+            if should_cancel():
+                return
+            try:
+                run_flash(fw, mode, dev,
+                          lambda ev, e=dev.ecid: on_event(e, "progress", ev),
+                          lambda line, e=dev.ecid: on_event(e, "log", line),
+                          cache_for(fw), should_cancel, keep_cache=True)
+                on_event(dev.ecid, "done", None)
+            except Exception as err:  # noqa: BLE001  (FlashError и прочее — показываем текст)
+                on_event(dev.ecid, "error", str(err))
+
+    # По одной прошивке: первый телефон распаковывает, остальные ждут готового кэша.
+    groups: dict[str, list[FlashPlan]] = {}
+    for item in targets:
+        groups.setdefault(str(item[1].path), []).append(item)
+
+    rest: list[FlashPlan] = []
+    for grp in groups.values():
+        d0, f0, m0 = grp[0]
+        t = threading.Thread(target=worker, args=(d0, f0, m0), daemon=True)
+        t.start()
+        threads.append(t)
+        rest.extend(grp[1:])
+
+    deadline = time.monotonic() + extract_timeout
+    while rest and not should_cancel() and time.monotonic() < deadline:
+        ready = [p for p in rest if is_cached(p[1], cache_for(p[1]))]
+        for dev, fw, mode in ready:
+            t = threading.Thread(target=worker, args=(dev, fw, mode), daemon=True)
+            t.start()
+            threads.append(t)
+            rest.remove((dev, fw, mode))
+        if rest:
+            time.sleep(1.0)
+    # Если кэш так и не готов (таймаут) — всё равно запускаем: распакуют сами.
+    for dev, fw, mode in rest:
+        if should_cancel():
+            break
+        t = threading.Thread(target=worker, args=(dev, fw, mode), daemon=True)
+        t.start()
+        threads.append(t)
+
+    for t in threads:
+        t.join()
+
+
 # ---------- Recovery ----------
 
 def enter_recovery() -> None:
