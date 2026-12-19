@@ -9,6 +9,7 @@ import json
 import queue
 import threading
 import tkinter as tk
+import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox
 from typing import Any, Callable, Optional
@@ -29,41 +30,34 @@ from iflasher.storage import human_size, library_warnings
 CONFIG = Path.home() / ".iflasher.json"
 
 
-def about_text() -> str:
+def about_intro() -> str:
     return tr(
-        f"""\
-iFlasher {__version__}
+        "Утилита для обслуживания iPhone: прошивка iOS (обновление с сохранением данных "
+        "и восстановление со сбросом), прошивка нескольких телефонов сразу, Recovery/DFU, "
+        "диагностика и замена аккумулятора. Для Windows и Mac.\n\n"
+        "Прошивку выполняют открытые утилиты проекта libimobiledevice "
+        "(idevicerestore, irecovery).",
+        "A utility for iPhone servicing: iOS flashing (update keeping data and restore with "
+        "erase), flashing several phones at once, Recovery/DFU, battery diagnostics and "
+        "replacement. For Windows and Mac.\n\n"
+        "Flashing is performed by the open-source libimobiledevice tools "
+        "(idevicerestore, irecovery).")
 
-Утилита для обслуживания iPhone: прошивка iOS (обновление с сохранением данных и
-восстановление со сбросом), прошивка нескольких телефонов сразу, Recovery/DFU,
-диагностика и замена аккумулятора. Для Windows и Mac.
 
-Прошивку выполняют открытые утилиты проекта libimobiledevice
-(idevicerestore, irecovery).
+def about_legal() -> str:
+    return tr("iFlasher — независимый проект, не связан с Apple Inc. "
+              "iPhone и iOS — товарные знаки Apple Inc.",
+              "iFlasher is an independent project, not affiliated with Apple Inc. "
+              "iPhone and iOS are trademarks of Apple Inc.")
 
-iFlasher — независимый проект, не связан с Apple Inc.
-iPhone и iOS — товарные знаки Apple Inc.
 
-Другие проекты:
-  • iActivator — https://github.com/mr1garik/iActivator
-""",
-        f"""\
-iFlasher {__version__}
-
-A utility for iPhone servicing: iOS flashing (update keeping data and restore with
-erase), flashing several phones at once, Recovery/DFU, battery diagnostics and
-replacement. For Windows and Mac.
-
-Flashing is performed by the open-source libimobiledevice tools
-(idevicerestore, irecovery).
-
-iFlasher is an independent project, not affiliated with Apple Inc.
-iPhone and iOS are trademarks of Apple Inc.
-
-Other projects:
-  • iActivator — https://github.com/mr1garik/iActivator
-""",
-    )
+# Другие проекты автора: (название, подзаголовок RU, подзаголовок EN, ссылка)
+OTHER_PROJECTS = [
+    ("iActivator",
+     "Активация и обслуживание iPhone",
+     "iPhone activation & servicing",
+     "https://github.com/mr1garik/iActivator"),
+]
 
 
 # ---------- оформление: простой чёрно-белый, (светлая тема, тёмная тема) ----------
@@ -197,6 +191,85 @@ class InfoDialog(ctk.CTkToplevel):
         box.insert("1.0", text)
         box.configure(state="disabled")
         primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(anchor="e", padx=20, pady=16)
+        self.after(50, self.grab_set)
+
+
+class ProjectCard(ctk.CTkFrame):
+    """Кликабельная карточка проекта: название, подзаголовок и стрелка «открыть»."""
+
+    def __init__(self, master, name: str, subtitle: str, url: str) -> None:
+        super().__init__(master, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        self.url = url
+        self.grid_columnconfigure(1, weight=1)
+        # квадратный значок-инициал
+        icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT)
+        icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+        icon.grid_propagate(False)
+        ctk.CTkLabel(icon, text=(name[:1] or "•").upper(), font=font(18, True),
+                     text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46, anchor="center")
+        ctk.CTkLabel(self, text=name, font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw", pady=(12, 0))
+        ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w").grid(
+            row=1, column=1, sticky="nw", pady=(0, 12))
+        self.arrow = ctk.CTkLabel(self, text="↗", font=font(18, True), text_color=MUTED)
+        self.arrow.grid(row=0, column=2, rowspan=2, padx=16)
+        for w in (self, *self.winfo_children()):
+            w.bind("<Button-1>", lambda _e: self.open())
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self._hover(False))
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass
+
+    def _hover(self, on: bool) -> None:
+        self.configure(fg_color=ACCENT_SOFT if on else CARD, border_color=ACCENT if on else BORDER)
+        self.arrow.configure(text_color=ACCENT if on else MUTED)
+
+    def open(self) -> None:
+        try:
+            webbrowser.open(self.url)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class AboutDialog(ctk.CTkToplevel):
+    """Окно «О программе»: описание + аккуратный блок «Другие проекты» с карточками."""
+
+    def __init__(self, master) -> None:
+        super().__init__(master)
+        self.title(tr("О программе", "About"))
+        self.geometry("580x620")
+        self.configure(fg_color=BG)
+
+        # шапка: название + версия
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.pack(fill="x", padx=24, pady=(22, 6))
+        ctk.CTkLabel(head, text="iFlasher", font=font(24, True), text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(head, text=f"v{__version__}", font=font(12), text_color=MUTED).pack(
+            side="left", padx=(8, 0), pady=(10, 0))
+
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=20)
+        body.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(body, text=about_intro(), font=font(13), text_color=TEXT, anchor="w",
+                     justify="left", wraplength=500).grid(row=0, column=0, sticky="ew", pady=(4, 10))
+        ctk.CTkLabel(body, text=about_legal(), font=font(11), text_color=MUTED, anchor="w",
+                     justify="left", wraplength=500).grid(row=1, column=0, sticky="ew", pady=(0, 14))
+
+        ctk.CTkFrame(body, height=1, fg_color=BORDER).grid(row=2, column=0, sticky="ew", pady=(0, 12))
+        ctk.CTkLabel(body, text=tr("Другие проекты", "Other projects"), font=font(14, True),
+                     text_color=TEXT, anchor="w").grid(row=3, column=0, sticky="w", pady=(0, 8))
+
+        cards = ctk.CTkFrame(body, fg_color="transparent")
+        cards.grid(row=4, column=0, sticky="ew")
+        cards.grid_columnconfigure(0, weight=1)
+        for i, (name, sub_ru, sub_en, url) in enumerate(OTHER_PROJECTS):
+            ProjectCard(cards, name, tr(sub_ru, sub_en), url).grid(row=i, column=0, sticky="ew", pady=4)
+
+        primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(
+            anchor="e", padx=24, pady=16)
         self.after(50, self.grab_set)
 
 
@@ -1330,8 +1403,7 @@ class App(ctk.CTk):
                                                   height=30, width=90)
         self.lang_switch.set("EN" if get_lang() == "en" else "RU")
         self.lang_switch.pack(side="right", padx=(0, 4))
-        link_button(top, tr("О программе", "About"),
-                    lambda: InfoDialog(self, tr("О программе", "About"), about_text())).pack(
+        link_button(top, tr("О программе", "About"), lambda: AboutDialog(self)).pack(
             side="right", padx=(0, 4))
 
         # полоса устройства (видна всегда)
