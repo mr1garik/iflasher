@@ -1,0 +1,5 @@
+[tool.pytest.ini_options]
+# Добавляет корень репозитория в sys.path, чтобы `import iflasher` работал
+# при запуске как `pytest`, так и `python -m pytest` (в CI — именно `pytest`).
+pythonpath = ["."]
+testpaths = ["tests"]
