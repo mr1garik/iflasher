@@ -55,9 +55,11 @@ jobs:
         run: |
           pip install -r requirements.txt pyinstaller
           pyinstaller --noconfirm --windowed --name iFlasher `
+            --icon iflasher/assets/icon.ico `
             --paths . --collect-submodules iflasher `
             --collect-all customtkinter --collect-all pymobiledevice3 `
-            --add-data "bin/windows;bin/windows" packaging/launch.py
+            --add-data "bin/windows;bin/windows" `
+            --add-data "iflasher/assets;iflasher/assets" packaging/launch.py
       - name: Установщик
         shell: pwsh
         run: |
@@ -84,9 +86,11 @@ jobs:
           pip install -r requirements.txt pyinstaller
           pyinstaller --noconfirm --windowed --name iFlasher --target-arch x86_64 \
             --osx-bundle-identifier io.github.iflasher \
+            --icon iflasher/assets/icon.icns \
             --paths . --collect-submodules iflasher \
             --collect-all customtkinter --collect-all pymobiledevice3 \
-            --add-data "bin/macos:bin/macos" packaging/launch.py
+            --add-data "bin/macos:bin/macos" \
+            --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
       - name: Образ .dmg
         run: |
           mkdir -p dmg && cp -R dist/iFlasher.app dmg/ && ln -s /Applications dmg/Applications

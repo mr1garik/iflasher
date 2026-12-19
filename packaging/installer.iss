@@ -19,6 +19,7 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequiredOverridesAllowed=dialog
+SetupIconFile=..\iflasher\assets\icon.ico
 UninstallDisplayIcon={app}\iFlasher.exe
 
 [Languages]

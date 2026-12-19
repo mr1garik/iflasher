@@ -31,6 +31,17 @@ from iflasher.storage import human_size, library_warnings
 CONFIG = Path.home() / ".iflasher.json"
 
 
+def asset_path(name: str) -> str:
+    """Путь к файлу из iflasher/assets — работает и в dev, и в собранном приложении."""
+    here = Path(__file__).resolve().parent / "assets" / name
+    if here.exists():
+        return str(here)
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return str(Path(meipass) / "iflasher" / "assets" / name)
+    return str(here)
+
+
 def about_intro() -> str:
     return tr(
         "Утилита для обслуживания iPhone: прошивка iOS (обновление с сохранением данных "
@@ -435,9 +446,16 @@ class AboutDialog(ctk.CTkToplevel):
         self.geometry("580x620")
         self.configure(fg_color=BG)
 
-        # шапка: название + версия
+        # шапка: логотип + название + версия
         head = ctk.CTkFrame(self, fg_color="transparent")
         head.pack(fill="x", padx=24, pady=(22, 6))
+        try:
+            self._logo_img = tk.PhotoImage(file=asset_path("icon_256.png")).subsample(4, 4)  # 256 → 64
+            tk.Label(head, image=self._logo_img, bd=0, highlightthickness=0,
+                     bg=BG[0] if ctk.get_appearance_mode().lower() == "light" else BG[1]).pack(
+                side="left", padx=(0, 12))
+        except Exception:
+            pass
         ctk.CTkLabel(head, text="iFlasher", font=font(24, True), text_color=TEXT).pack(side="left")
         ctk.CTkLabel(head, text=f"v{__version__}", font=font(12), text_color=MUTED).pack(
             side="left", padx=(8, 0), pady=(10, 0))
@@ -1805,6 +1823,7 @@ class App(ctk.CTk):
         set_lang(self.cfg.get("lang", "ru"))
         ctk.set_appearance_mode({"light": "light", "dark": "dark"}.get(self.cfg.get("theme"), "system"))
         self.title("iFlasher")
+        self._set_window_icon()
         self.geometry("1040x700")
         self.minsize(900, 600)
         self.bg = Background(self)
@@ -1822,7 +1841,11 @@ class App(ctk.CTk):
         top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=52)
         top.grid(row=0, column=0, sticky="ew")
         top.grid_propagate(False)
-        ctk.CTkLabel(top, text="iFlasher", font=font(17, True), text_color=TEXT).pack(side="left", padx=(20, 6))
+        self._load_marks()
+        self.logo = tk.Label(top, bd=0, highlightthickness=0, takefocus=0)
+        self.logo.pack(side="left", padx=(16, 6))
+        self._apply_logo()
+        ctk.CTkLabel(top, text="iFlasher", font=font(17, True), text_color=TEXT).pack(side="left", padx=(0, 6))
         ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 20))
         self.nav = {}
         for key in TAB_KEYS:
@@ -1902,12 +1925,50 @@ class App(ctk.CTk):
         for k, b in self.nav.items():
             b.set_active(k == key)
 
+    def _set_window_icon(self) -> None:
+        """Иконка окна/панели задач из фирменного набора (без PIL — Tk читает PNG)."""
+        try:
+            if sys.platform == "win32":
+                self.iconbitmap(asset_path("icon.ico"))
+        except Exception:
+            pass
+        try:
+            self._icon_img = tk.PhotoImage(file=asset_path("icon_256.png"))
+            self.iconphoto(True, self._icon_img)
+        except Exception:
+            pass
+
+    def _load_marks(self) -> None:
+        """Логотип-знак для шапки, отдельно для светлой и тёмной темы."""
+        self._marks = {}
+        for mode in ("light", "dark"):
+            try:
+                img = tk.PhotoImage(file=asset_path(f"mark_{mode}.png"))
+                self._marks[mode] = img.subsample(3, 3)  # 96px → 32px
+            except Exception:
+                self._marks[mode] = None
+
+    def _apply_logo(self) -> None:
+        if not getattr(self, "logo", None):
+            return
+        mode = ctk.get_appearance_mode().lower()
+        bg = SIDEBAR[0] if mode == "light" else SIDEBAR[1]
+        img = self._marks.get(mode)
+        try:
+            if img is not None:
+                self.logo.configure(image=img, bg=bg)
+            else:
+                self.logo.configure(bg=bg)
+        except tk.TclError:
+            pass
+
     def set_theme(self, value: str) -> None:
         mode = {self._theme_labels["light"]: "light", self._theme_labels["dark"]: "dark"}.get(value, "system")
         ctk.set_appearance_mode(mode)
         self.cfg["theme"] = mode
         save_config(self.cfg)
         self.after(50, self._refresh_canvases)  # канвас-иконки/телефон не слышат смену темы
+        self.after(50, self._apply_logo)
 
     def _refresh_canvases(self, widget=None) -> None:
         widget = widget or self
