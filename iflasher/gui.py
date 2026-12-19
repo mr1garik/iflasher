@@ -355,6 +355,28 @@ def phone_face(product_type: Optional[str]) -> str:
     return "notch"
 
 
+# Блок камер на задней панели: 1 камера (7/8/SE, 6s), 3 камеры (Pro / Pro Max),
+# остальное — 2 камеры (X/XS/11/12/13/14/15/16 и Plus-модели с двумя камерами).
+_SINGLE_CAM = {"iPhone8,1", "iPhone8,2", "iPhone8,4",                         # 6s / 6s Plus / SE 1
+               "iPhone9,1", "iPhone9,3",                                      # 7
+               "iPhone10,1", "iPhone10,4",                                    # 8
+               "iPhone12,8", "iPhone14,6"}                                     # SE 2 / SE 3
+_TRIPLE_CAM = {"iPhone12,3", "iPhone12,5",                                    # 11 Pro / Pro Max
+               "iPhone13,3", "iPhone13,4",                                    # 12 Pro / Pro Max
+               "iPhone14,2", "iPhone14,3",                                    # 13 Pro / Pro Max
+               "iPhone15,2", "iPhone15,3",                                    # 14 Pro / Pro Max
+               "iPhone16,1", "iPhone16,2",                                    # 15 Pro / Pro Max
+               "iPhone17,1", "iPhone17,2"}                                     # 16 Pro / Pro Max
+
+
+def camera_layout(product_type: Optional[str]) -> str:
+    if product_type in _TRIPLE_CAM:
+        return "triple"
+    if product_type in _SINGLE_CAM:
+        return "single"
+    return "dual"
+
+
 def _round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
            x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
@@ -362,7 +384,7 @@ def _round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
 
 
 class PhoneVisual(ctk.CTkCanvas):
-    """Нарисованный силуэт iPhone, меняется под модель (Домой / чёлка / остров)."""
+    """Векторная задняя панель iPhone: блок камер меняется под модель (1 / 2 / 3 камеры)."""
 
     def __init__(self, master, w: int = 132, h: int = 268) -> None:
         bg = ACCENT_SOFT[0 if ctk.get_appearance_mode() == "Light" else 1]
@@ -396,15 +418,25 @@ class PhoneVisual(ctk.CTkCanvas):
             return
         c.configure(width=W, height=H, bg=ACCENT_SOFT[i])
 
-        # Палитра «титан» в ч/б: металлическая рамка, тёмный экран, тёмный остров.
+        # Задняя панель в ч/б: титановая рамка, стеклянная спинка, блок камер под модель.
+        on = self.connected
         rail = ("#B9B9BF", "#45454C")[i]
         rail_in = ("#9C9CA4", "#2A2A2E")[i]
-        screen = (("#F4F4F6", "#0B0B0C")[i] if self.connected else ("#ECECEE", "#151515")[i])
-        ink = TEXT[i] if self.connected else MUTED[i]
-        notch = ("#111113", "#000000")[i]
+        back = (("#E7E7EB", "#1D1D20")[i] if on else ("#E0E0E3", "#161618")[i])
+        bump = (("#DADADE", "#242428")[i] if on else ("#D6D6DA", "#1E1E21")[i])
+        glass = ("#17171C", "#070709")[i]      # стекло объектива
+        ring = (("#8E8E95", "#54545B")[i] if on else ("#AEAEB4", "#3A3A40")[i])
+        inner = ("#2C2C34", "#101014")[i]
+        dot = ("#C6C6CC", "#3C3C42")[i]        # вспышка / LiDAR
 
         def R(x1, y1, x2, y2, r, **kw):
             _round_rect(c, int(x1), int(y1), int(x2), int(y2), int(r), **kw)
+
+        def lens(lx, ly, r):
+            c.create_oval(int(lx - r), int(ly - r), int(lx + r), int(ly + r),
+                          fill=glass, outline=ring, width=max(1, int(1.5 * s)))
+            ir = int(r * 0.42)
+            c.create_oval(int(lx - ir), int(ly - ir), int(lx + ir), int(ly + ir), fill=inner, outline="")
 
         bw = max(2, int(3 * s))     # толщина боковых кнопок
         m = int(9 * s)              # отступ корпуса (есть место под кнопки)
@@ -415,27 +447,40 @@ class PhoneVisual(ctk.CTkCanvas):
         R(m - bw, H * 0.40 + 31 * s, m + s, H * 0.40 + 55 * s, 2 * s, fill=rail_in)     # громкость −
         R(W - m - s, H * 0.35, W - m + bw, H * 0.35 + 40 * s, 2 * s, fill=rail_in)      # питание
 
-        # корпус (титановая рамка) и экран
+        # корпус (рамка) и стеклянная спинка
         R(m, m, W - m, H - m, 30 * s, fill=rail, outline=rail_in, width=max(1, int(s)))
-        pad = int(5 * s)
-        R(m + pad, m + pad, W - m - pad, H - m - pad, 24 * s, fill=screen)
+        gp = int(3 * s)
+        R(m + gp, m + gp, W - m - gp, H - m - gp, 27 * s, fill=back)
 
-        cx = W // 2
-        face = phone_face(self.product)
-        if face == "home":
-            c.create_oval(cx - int(12 * s), H - m - int(27 * s), cx + int(12 * s), H - m - int(5 * s),
-                          outline=rail, width=max(2, int(2 * s)))                       # кнопка Домой
-        elif face == "island":
-            R(cx - 20 * s, m + pad + 9 * s, cx + 20 * s, m + pad + 22 * s, 7 * s, fill=notch)  # Dynamic Island
-        else:
-            R(cx - 26 * s, m + pad - s, cx + 26 * s, m + pad + 12 * s, 8 * s, fill=notch)      # чёлка
-
-        name = model_name(self.product) if self.connected else tr("Нет устройства", "No device")
-        c.create_text(cx, H // 2 - int(6 * s), text=name, fill=ink,
-                      font=(UI_FONT, max(9, int(11 * s)), "bold"), width=W - int(34 * s), justify="center")
-        if self.connected and self.title:
-            c.create_text(cx, H // 2 + int(14 * s), text=self.title, fill=MUTED[i],
-                          font=(UI_FONT, max(7, int(9 * s))), width=W - int(34 * s), justify="center")
+        # блок камер в левом верхнем углу
+        layout = camera_layout(self.product) if on else "dual"
+        ox, oy = m + gp + int(10 * s), m + gp + int(10 * s)
+        if layout == "triple":
+            sq = int(52 * s)
+            R(ox, oy, ox + sq, oy + sq, 14 * s, fill=bump, outline=rail_in, width=max(1, int(s)))
+            lr = int(10 * s)
+            lens(ox + 16 * s, oy + 16 * s, lr)
+            lens(ox + 16 * s, oy + 36 * s, lr)
+            lens(ox + 36 * s, oy + 26 * s, lr)
+            c.create_oval(int(ox + sq + 5 * s), int(oy + 8 * s), int(ox + sq + 12 * s), int(oy + 15 * s),
+                          fill=dot, outline="")                                          # вспышка
+            lens(ox + sq + int(9 * s), oy + int(28 * s), int(5 * s))                     # LiDAR
+        elif layout == "dual":
+            sq = int(46 * s)
+            R(ox, oy, ox + sq, oy + sq, 13 * s, fill=bump, outline=rail_in, width=max(1, int(s)))
+            lr = int(10 * s)
+            lens(ox + 16 * s, oy + 16 * s, lr)
+            lens(ox + 30 * s, oy + 30 * s, lr)
+            c.create_oval(int(ox + 30 * s), int(oy + 11 * s), int(ox + 37 * s), int(oy + 18 * s),
+                          fill=dot, outline="")                                          # вспышка
+        else:  # single
+            lr = int(12 * s)
+            lx, ly = ox + int(15 * s), oy + int(15 * s)
+            R(lx - lr - 6 * s, ly - lr - 6 * s, lx + lr + 6 * s, ly + lr + 6 * s, 12 * s,
+              fill=bump, outline=rail_in, width=max(1, int(s)))
+            lens(lx, ly, lr)
+            c.create_oval(int(lx + lr + 10 * s), int(ly - 3 * s), int(lx + lr + 17 * s), int(ly + 4 * s),
+                          fill=dot, outline="")                                          # вспышка
 
 
 class KVTable(Card):
