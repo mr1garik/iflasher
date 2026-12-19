@@ -45,7 +45,8 @@ jobs:
           install: >-
             base-devel git make libtool autoconf automake-wrapper pkg-config
             mingw-w64-x86_64-gcc mingw-w64-x86_64-openssl mingw-w64-x86_64-curl
-            mingw-w64-x86_64-libzip mingw-w64-x86_64-zlib mingw-w64-x86_64-readline
+            mingw-w64-x86_64-zlib mingw-w64-x86_64-readline
+            mingw-w64-x86_64-cmake mingw-w64-x86_64-ninja
       - name: Сборка idevicerestore и irecovery
         shell: msys2 {0}
         run: ./packaging/build-tools.sh bin/windows

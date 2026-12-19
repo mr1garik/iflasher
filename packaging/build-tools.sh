@@ -35,17 +35,32 @@ fetch() { # url dir
   curl -fsSL --retry 5 "$1" | tar -xz -C "$2" --strip-components=1
 }
 
+# Сборка libzip из исходников (cmake). Нужна и на macOS, и на Windows:
+# в MSYS2 готовый пакет mingw-w64-x86_64-libzip бывает недоступен, поэтому не зависим от него.
+build_libzip() {
+  fetch "https://github.com/nih-at/libzip/releases/download/v$LIBZIP_VERSION/libzip-$LIBZIP_VERSION.tar.gz" "$SRC/libzip"
+  local extra=()
+  if [ "$OS" = "Darwin" ]; then
+    # macOS: статически, под нужную версию и архитектуру.
+    extra=(-DBUILD_SHARED_LIBS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
+           -DCMAKE_OSX_ARCHITECTURES=x86_64)
+  else
+    # Windows (MINGW64): как раньше с пакетом — динамически (libzip.dll докопируется по ldd).
+    extra=(-DBUILD_SHARED_LIBS=ON -G Ninja)
+  fi
+  cmake -S "$SRC/libzip" -B "$SRC/libzip/build" -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DENABLE_OPENSSL=OFF \
+    -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF \
+    -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF "${extra[@]}"
+  cmake --build "$SRC/libzip/build" -j"$JOBS" && cmake --install "$SRC/libzip/build"
+}
+
 build_macos_deps() {
   fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$SRC/openssl"
   (cd "$SRC/openssl" && ./Configure darwin64-x86_64-cc no-shared no-tests --prefix="$PREFIX" --libdir=lib \
      && make -j"$JOBS" && make install_sw)
-  fetch "https://github.com/nih-at/libzip/releases/download/v$LIBZIP_VERSION/libzip-$LIBZIP_VERSION.tar.gz" "$SRC/libzip"
-  cmake -S "$SRC/libzip" -B "$SRC/libzip/build" -DCMAKE_INSTALL_PREFIX="$PREFIX" -DCMAKE_INSTALL_LIBDIR=lib \
-    -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET" -DCMAKE_OSX_ARCHITECTURES=x86_64 \
-    -DBUILD_SHARED_LIBS=OFF -DENABLE_BZIP2=OFF -DENABLE_LZMA=OFF -DENABLE_ZSTD=OFF -DENABLE_OPENSSL=OFF \
-    -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DBUILD_TOOLS=OFF -DBUILD_REGRESS=OFF -DBUILD_OSSFUZZ=OFF \
-    -DBUILD_EXAMPLES=OFF -DBUILD_DOC=OFF
-  cmake --build "$SRC/libzip/build" -j"$JOBS" && cmake --install "$SRC/libzip/build"
+  build_libzip
   mkdir -p "$PREFIX/lib/pkgconfig"
   printf 'Name: libcurl\nDescription: system libcurl\nVersion: 7.64.1\nLibs: -lcurl\nCflags:\n' > "$PREFIX/lib/pkgconfig/libcurl.pc"
   printf 'Name: zlib\nDescription: system zlib\nVersion: 1.2.11\nLibs: -lz\nCflags:\n' > "$PREFIX/lib/pkgconfig/zlib.pc"
@@ -57,7 +72,11 @@ build() { # имя репозитория libimobiledevice, доп. флаги c
   (cd "$SRC/$name" && ./autogen.sh --prefix="$PREFIX" "${LINK_FLAGS[@]}" "$@" && make -j"$JOBS" && make install)
 }
 
-[ "$OS" = "Darwin" ] && build_macos_deps
+if [ "$OS" = "Darwin" ]; then
+  build_macos_deps
+else
+  build_libzip   # Windows: libzip из исходников (пакета MSYS2 может не быть)
+fi
 
 build libplist --without-cython
 build libimobiledevice-glue
