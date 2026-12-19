@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import queue
+import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -86,8 +87,20 @@ BADGE = {
 LEVEL_BADGE = {Level.OK: "ok", Level.INFO: "info", Level.WARNING: "warn", Level.PROBLEM: "bad"}
 
 
+def _ui_font_family() -> str:
+    """Родной системный шрифт интерфейса — чисто и привычно, как в iActivator."""
+    if sys.platform.startswith("win"):
+        return "Segoe UI"
+    if sys.platform == "darwin":
+        return "SF Pro Text"
+    return "Roboto"  # запасной (CustomTkinter поставляет его на Linux)
+
+
+UI_FONT = _ui_font_family()
+
+
 def font(size: int = 13, bold: bool = False) -> ctk.CTkFont:
-    return ctk.CTkFont(size=size, weight="bold" if bold else "normal")
+    return ctk.CTkFont(family=UI_FONT, size=size, weight="bold" if bold else "normal")
 
 
 def mono(size: int = 12) -> ctk.CTkFont:
@@ -229,6 +242,44 @@ class ProjectCard(ctk.CTkFrame):
     def open(self) -> None:
         try:
             webbrowser.open(self.url)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+class ActionTile(ctk.CTkFrame):
+    """Кликабельная плитка действия: значок-символ, название, подпись и стрелка."""
+
+    def __init__(self, master, symbol: str, title: str, subtitle: str, command: Callable[[], None]) -> None:
+        super().__init__(master, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        self.command = command
+        self.grid_columnconfigure(1, weight=1)
+        icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT_SOFT)
+        icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+        icon.grid_propagate(False)
+        ctk.CTkLabel(icon, text=symbol, font=font(18, True), text_color=ACCENT).place(
+            relx=0.5, rely=0.46, anchor="center")
+        ctk.CTkLabel(self, text=title, font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw", pady=(12, 0))
+        ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w", justify="left").grid(
+            row=1, column=1, sticky="nw", pady=(0, 12), padx=(0, 8))
+        self.arrow = ctk.CTkLabel(self, text="→", font=font(16, True), text_color=MUTED)
+        self.arrow.grid(row=0, column=2, rowspan=2, padx=14)
+        for w in (self, *self.winfo_children()):
+            w.bind("<Button-1>", lambda _e: self._go())
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self._hover(False))
+            try:
+                w.configure(cursor="hand2")
+            except tk.TclError:
+                pass
+
+    def _hover(self, on: bool) -> None:
+        self.configure(fg_color=ACCENT_SOFT if on else CARD, border_color=ACCENT if on else BORDER)
+        self.arrow.configure(text_color=ACCENT if on else MUTED)
+
+    def _go(self) -> None:
+        try:
+            self.command()
         except Exception:  # noqa: BLE001
             pass
 
@@ -450,10 +501,52 @@ class DevicePage(ctk.CTkFrame):
         right.grid_columnconfigure(0, weight=1)
         self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
         self.info.grid(row=0, column=0, sticky="new")
-        self.hint = ctk.CTkLabel(right, text=tr("Подключите iPhone кабелем и нажмите «Обновить» вверху.",
-                                                "Connect the iPhone with a cable and press \u00abRefresh\u00bb above."),
-                                 font=font(12), text_color=MUTED, anchor="w")
-        self.hint.grid(row=1, column=0, sticky="w", pady=10)
+        self.hint = ctk.CTkLabel(right, text="", font=font(12), text_color=MUTED, anchor="w",
+                                 wraplength=560, justify="left")
+        self.hint.grid(row=1, column=0, sticky="nw", pady=10)
+        # экран-приветствие виден, пока телефон не подключён
+        self.welcome = self._build_welcome(right)
+        self.welcome.grid(row=0, column=0, rowspan=2, sticky="nsew")
+
+    def _build_welcome(self, master) -> ctk.CTkFrame:
+        w = ctk.CTkFrame(master, fg_color="transparent")
+        w.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(w, text=tr("С чего начать", "Getting started"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 2))
+        ctk.CTkLabel(w, text=tr("Подключите iPhone кабелем — или сразу выберите задачу ниже.",
+                                "Connect the iPhone with a cable — or pick a task below."),
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 14))
+        steps = Card(w)
+        steps.grid(row=2, column=0, sticky="ew", pady=(0, 16))
+        steps.grid_columnconfigure(1, weight=1)
+        data = [tr("Подключите iPhone кабелем к компьютеру.", "Connect the iPhone to the computer with a cable."),
+                tr("Разблокируйте телефон и нажмите «Доверять».", "Unlock the phone and tap \u00abTrust\u00bb."),
+                tr("Нажмите «Обновить» вверху — появится вся информация.",
+                   "Press \u00abRefresh\u00bb above — all the info will appear.")]
+        for i, t in enumerate(data):
+            num = ctk.CTkFrame(steps, width=26, height=26, corner_radius=13, fg_color=ACCENT_SOFT)
+            num.grid(row=i, column=0, padx=(14, 10),
+                     pady=(14 if i == 0 else 4, 14 if i == len(data) - 1 else 4))
+            num.grid_propagate(False)
+            ctk.CTkLabel(num, text=str(i + 1), font=font(12, True), text_color=ACCENT).place(
+                relx=0.5, rely=0.46, anchor="center")
+            ctk.CTkLabel(steps, text=t, font=font(12), text_color=TEXT, anchor="w", justify="left").grid(
+                row=i, column=1, sticky="w", padx=(0, 14))
+        ctk.CTkLabel(w, text=tr("Или сразу к задаче", "Or jump to a task"), font=font(11, True),
+                     text_color=MUTED, anchor="w").grid(row=3, column=0, sticky="w", pady=(0, 8))
+        tiles = ctk.CTkFrame(w, fg_color="transparent")
+        tiles.grid(row=4, column=0, sticky="ew")
+        tiles.grid_columnconfigure(0, weight=1)
+        items = [("\u21c4", tr("Прошить iPhone", "Flash iPhone"),
+                  tr("Обновить или восстановить iOS", "Update or restore iOS"), "fw"),
+                 ("\u2630", tr("Несколько устройств", "Several devices"),
+                  tr("Прошить партию телефонов сразу", "Flash a batch of phones at once"), "multi"),
+                 ("\u25d4", tr("Аккумулятор", "Battery"),
+                  tr("Состояние, износ и замена", "Health, wear and replacement"), "battery")]
+        for i, (sym, title, sub, key) in enumerate(items):
+            ActionTile(tiles, sym, title, sub, lambda k=key: self.app.show_page(k)).grid(
+                row=i, column=0, sticky="ew", pady=4)
+        return w
 
     def update_device(self, d: Optional[DeviceState]) -> None:
         for w in self.badges.winfo_children():
@@ -464,11 +557,13 @@ class DevicePage(ctk.CTkFrame):
             self.model.configure(text="")
             self.info.set_rows([])
             self.storage.grid_remove()
-            self.hint.configure(text=tr("iPhone не найден. Разблокируйте телефон, нажмите «Доверять». "
-                                        "На Windows нужна программа Apple Devices или iTunes.",
-                                        "iPhone not found. Unlock the phone and tap \u00abTrust\u00bb. "
-                                        "On Windows you need Apple Devices or iTunes."))
+            self.info.grid_remove()
+            self.hint.grid_remove()
+            self.welcome.grid()
             return
+        self.welcome.grid_remove()
+        self.info.grid()
+        self.hint.grid()
         self.phone.render(d.product_type, f"iOS {d.ios_version}" if d.ios_version else "", connected=True)
         self.name.configure(text=d.name or model_name(d.product_type))
         self.model.configure(text=model_name(d.product_type))
