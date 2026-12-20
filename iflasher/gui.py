@@ -25,7 +25,7 @@ from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
 from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
-from iflasher.models import IPHONE_NAMES, model_name
+from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
                               clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
                               list_devices, preflight, run_flash, run_flash_plans)
@@ -553,6 +553,8 @@ def _round_rect(c: tk.Canvas, x1, y1, x2, y2, r, **kw):
 class PhoneVisual(ctk.CTkCanvas):
     """Векторная задняя панель iPhone: блок камер меняется под модель (1 / 2 / 3 камеры)."""
 
+    _art_cache: dict = {}   # (art_id, theme) -> tk.PhotoImage
+
     def __init__(self, master, w: int = 132, h: int = 268) -> None:
         bg = ACCENT_SOFT[0 if ctk.get_appearance_mode() == "Light" else 1]
         super().__init__(master, highlightthickness=0, bd=0, bg=bg, width=w, height=h)
@@ -560,7 +562,21 @@ class PhoneVisual(ctk.CTkCanvas):
         self.product: Optional[str] = None
         self.title = ""
         self.connected = False
+        self._art_ref = None    # держим ссылку на картинку, иначе Tk её соберёт
         self.after(0, self.draw)  # нарисовать силуэт сразу, не показывать белый холст
+
+    def _load_art(self, art_id: str, theme: str):
+        """Картинка задней панели модели (PNG, без PIL — Tk читает PNG), ~230px."""
+        key = (art_id, theme)
+        img = PhoneVisual._art_cache.get(key)
+        if img is None:
+            try:
+                raw = tk.PhotoImage(file=asset_path(f"phones/{art_id}-{theme}.png"))
+                img = raw.subsample(2, 2)   # 460px → 230px
+            except Exception:
+                img = False                 # нет файла — не пытаться снова
+            PhoneVisual._art_cache[key] = img
+        return img or None
 
     def _scale(self) -> float:
         try:
@@ -584,6 +600,17 @@ class PhoneVisual(ctk.CTkCanvas):
         except tk.TclError:
             return
         c.configure(width=W, height=H, bg=ACCENT_SOFT[i])
+
+        # Если подключена известная модель — показать её векторную картинку из каталога.
+        if self.connected:
+            aid = phone_art_id(self.product)
+            img = self._load_art(aid, "light" if i == 0 else "dark") if aid else None
+            if img is not None:
+                iw, ih = img.width(), img.height()
+                c.configure(width=iw, height=ih)
+                self._art_ref = img
+                c.create_image(iw // 2, ih // 2, image=img)
+                return
 
         # Задняя панель в ч/б: титановая рамка, стеклянная спинка, блок камер под модель.
         on = self.connected

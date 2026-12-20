@@ -32,3 +32,32 @@ def model_name(product_type: Optional[str]) -> str:
     if not product_type:
         return "iPhone"
     return IPHONE_NAMES.get(product_type, product_type)
+
+
+# Соответствие модели → векторная картинка задней панели (каталог iFlasher_iPhone_Catalog).
+# Идентификаторы совпадают с именами файлов в iflasher/assets/phones/<id>-light|dark.png.
+def phone_art_id(product_type: Optional[str]) -> Optional[str]:
+    """Вернуть id картинки iPhone для продукта, подобрав ближайшую модель по корпусу/камере."""
+    if not product_type:
+        return None
+    n = model_name(product_type)
+    # Pro-линейки проверяем раньше базовых (их имена содержат те же числа)
+    if "16 Pro" in n:
+        return "iphone-16-pro"
+    if "16e" in n:
+        return "iphone-12-13-14"
+    if "16" in n:
+        return "iphone-16"
+    if "15 Pro" in n or "14 Pro" in n or "13 Pro" in n or "12 Pro" in n:
+        return "iphone-14-pro-15-pro"
+    if "11 Pro" in n:
+        return "iphone-11-pro"
+    if any(k in n for k in ("15", "14", "13", "12", "11")):
+        return "iphone-12-13-14"
+    if ("XS" in n) or ("XR" in n) or ("iPhone X" in n):
+        return "iphone-x-xs"
+    if any(k in n for k in ("8", "7", "6", "SE")):
+        return "iphone-6-7-8"
+    if "5" in n:
+        return "iphone-5"
+    return None

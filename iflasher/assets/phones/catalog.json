@@ -1,0 +1,82 @@
+[
+  {
+    "id": "iphone-5",
+    "name": "iPhone 5 / 5s / SE (1st gen)",
+    "years": "2012–2016",
+    "screen": "4.0\"",
+    "w": 124,
+    "h": 260,
+    "r": 18,
+    "cam": "single_pill"
+  },
+  {
+    "id": "iphone-6-7-8",
+    "name": "iPhone 6 / 6s / 7 / 8 / SE (2–3)",
+    "years": "2014–2022",
+    "screen": "4.7\"",
+    "w": 136,
+    "h": 276,
+    "r": 24,
+    "cam": "single_round"
+  },
+  {
+    "id": "iphone-x-xs",
+    "name": "iPhone X / XS",
+    "years": "2017–2018",
+    "screen": "5.8\"",
+    "w": 142,
+    "h": 286,
+    "r": 28,
+    "cam": "vertical_pill"
+  },
+  {
+    "id": "iphone-11-pro",
+    "name": "iPhone 11 Pro",
+    "years": "2019",
+    "screen": "5.8\"",
+    "w": 144,
+    "h": 288,
+    "r": 28,
+    "cam": "triple_square"
+  },
+  {
+    "id": "iphone-12-13-14",
+    "name": "iPhone 12 / 13 / 14 / 15",
+    "years": "2020–2023",
+    "screen": "6.1\"",
+    "w": 146,
+    "h": 292,
+    "r": 26,
+    "cam": "dual_diagonal"
+  },
+  {
+    "id": "iphone-14-pro-15-pro",
+    "name": "iPhone 14 Pro / 15 Pro",
+    "years": "2022–2023",
+    "screen": "6.1\"",
+    "w": 148,
+    "h": 294,
+    "r": 28,
+    "cam": "triple_square_lg"
+  },
+  {
+    "id": "iphone-16",
+    "name": "iPhone 16",
+    "years": "2024",
+    "screen": "6.1\"",
+    "w": 148,
+    "h": 294,
+    "r": 28,
+    "cam": "vertical_oval_16"
+  },
+  {
+    "id": "iphone-16-pro",
+    "name": "iPhone 16 Pro (Latest)",
+    "years": "2024",
+    "screen": "6.3\"",
+    "w": 152,
+    "h": 302,
+    "r": 30,
+    "cam": "triple_square_lg"
+  }
+]
