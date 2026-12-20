@@ -2105,6 +2105,7 @@ class MultiPage(ctk.CTkFrame):
         self.devices: list[DeviceState] = []
         self.rows: dict[int, MultiRow] = {}
         self.busy = False
+        self.dl_mode = False          # идёт докачка прошивок (а не прошивка)
         self.cancel_requested = False
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -2123,8 +2124,8 @@ class MultiPage(ctk.CTkFrame):
                                           dropdown_fg_color=CARD, dropdown_text_color=TEXT)
         self.parallel.set("2")
         self.parallel.grid(row=0, column=3)
-        secondary_button(bar, tr("Найти телефоны", "Find phones"), self.refresh, width=140).grid(
-            row=0, column=4, padx=(8, 0))
+        self.find_btn = secondary_button(bar, tr("Найти телефоны", "Find phones"), self.refresh, width=140)
+        self.find_btn.grid(row=0, column=4, padx=(8, 0))
 
         self.info = ctk.CTkLabel(self, text="", font=font(12), text_color=MUTED, anchor="w", justify="left",
                                  wraplength=900)
@@ -2136,9 +2137,12 @@ class MultiPage(ctk.CTkFrame):
 
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        act.grid_columnconfigure(0, weight=1)
+        act.grid_columnconfigure(1, weight=1)
+        self.fetch_btn = secondary_button(act, tr("Докачать прошивки", "Get firmware"),
+                                          self.fetch_firmware, width=210)
+        self.fetch_btn.grid(row=0, column=0, padx=(0, 8))
         self.flash_btn = primary_button(act, tr("Прошить выбранные", "Flash selected"), self.flash)
-        self.flash_btn.grid(row=0, column=0, sticky="ew")
+        self.flash_btn.grid(row=0, column=1, sticky="ew")
         self.cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.request_cancel)
         self.cancel_btn.grid(row=4, column=0, sticky="e", pady=(4, 0))
         self.cancel_btn.grid_remove()
@@ -2185,6 +2189,11 @@ class MultiPage(ctk.CTkFrame):
         self.flash_btn.configure(text=tr(f"Прошить выбранные ({k})", f"Flash selected ({k})"),
                                  state="normal" if (k and not self.busy) else "disabled")
         self.toggle_btn.configure(text=tr("Снять все", "Unselect all") if k else tr("Выбрать все", "Select all"))
+        miss = len(self._missing_devices())
+        self.fetch_btn.configure(
+            text=tr(f"Докачать прошивки ({miss})", f"Get firmware ({miss})") if miss
+            else tr("Докачать прошивки", "Get firmware"),
+            state="normal" if (miss and not self.busy) else "disabled")
         if n == 0:
             self.info.configure(text=tr("Телефоны не найдены. Подключите несколько iPhone (лучше через USB-хаб "
                                         "с питанием, разблокированные, с ответом «Доверять») и нажмите "
@@ -2203,7 +2212,166 @@ class MultiPage(ctk.CTkFrame):
                                         f"Phones found: {n}, selected: {k}. For each phone choose its own firmware and "
                                         "action (Update keeps data, Erase wipes it). Uncheck a phone to skip it."))
 
+    def _missing_devices(self) -> list[DeviceState]:
+        """Подключённые телефоны, для которых в папке нет подходящей прошивки."""
+        out = []
+        for d in self.devices:
+            if not d.product_type:
+                continue
+            row = self.rows.get(d.ecid) if d.ecid else None
+            if not (row and row.firmwares):
+                out.append(d)
+        return out
+
+    def fetch_firmware(self) -> None:
+        """Докачать последнюю подписанную iOS для подключённых телефонов без прошивки."""
+        if self.busy:
+            return
+        if not self.devices:
+            messagebox.showinfo(tr("Несколько", "Several"),
+                                tr("Сначала нажмите «Найти телефоны».", "Press \u00abFind phones\u00bb first."))
+            return
+        missing = self._missing_devices()
+        if not missing:
+            messagebox.showinfo(tr("Прошивки", "Firmware"),
+                                tr("Для всех подключённых телефонов прошивки уже есть.",
+                                   "All connected phones already have firmware."))
+            return
+        folder = self.app.cfg.get("library", "")
+        if not folder:
+            folder = filedialog.askdirectory(title=tr("Папка с прошивками .ipsw", "Folder with .ipsw firmware"))
+            if not folder:
+                return
+            self.app.cfg["library"] = folder
+            save_config(self.app.cfg)
+        warns = library_warnings(folder, need_write=True)
+        if warns:
+            messagebox.showerror(tr("Папка", "Folder"), "\n".join(warns))
+            return
+        # один телефон на каждую модель — не качаем один и тот же файл дважды
+        seen, targets = set(), []
+        for d in missing:
+            if d.product_type in seen:
+                continue
+            seen.add(d.product_type)
+            targets.append(d)
+        names = ", ".join(model_name(d.product_type) for d in targets)
+        if not messagebox.askyesno(
+                tr("Докачать прошивки", "Get firmware"),
+                tr(f"Скачать последнюю подписанную iOS для: {names}?\nПапка:\n{folder}",
+                   f"Download the latest signed iOS for: {names}?\nFolder:\n{folder}")):
+            return
+
+        self.set_busy(True)
+        self.dl_mode = True
+        for d in missing:
+            row = self.rows.get(d.ecid) if d.ecid else None
+            if row:
+                row.bar.set(0)
+                row.status.configure(text=tr("В очереди на загрузку…", "Queued for download…"), text_color=MUTED)
+                row.badge.set(tr("в очереди", "queued"), "info")
+        from iflasher.download import download, verify
+        dest_dir = Path(folder)
+        total = len(targets)
+
+        def ui(fn, *a):
+            self.bg.ui(fn, *a)
+
+        def row_of(d):
+            return self.rows.get(d.ecid) if d.ecid else None
+
+        def prog_cb(d):
+            row = row_of(d)
+            if not row:
+                return lambda done, tot: None
+
+            def cb(done, tot):
+                if tot:
+                    ui(row.bar.set, done / tot)
+                    ui(row.status.configure, {"text": tr(f"Скачивание… {done * 100 // tot}%",
+                                                         f"Downloading… {done * 100 // tot}%"),
+                                              "text_color": TEXT})
+            return cb
+
+        def work():
+            ok, failed = [], []
+            for idx, d in enumerate(targets, 1):
+                if self.cancel_requested:
+                    break
+                row = row_of(d)
+                ui(self.info.configure, {"text": tr(
+                    f"Загрузка {idx} из {total}: {model_name(d.product_type)}",
+                    f"Downloading {idx} of {total}: {model_name(d.product_type)}")})
+                try:
+                    fw = latest_signed(fetch_firmwares(d.product_type))
+                    if fw is None:
+                        failed.append((d, tr("нет подписанной iOS", "no signed iOS")))
+                        if row:
+                            ui(row.badge.set, tr("нет подписи", "unsigned"), "warn")
+                            ui(row.status.configure, {"text": tr("Нет подписанной iOS", "No signed iOS"),
+                                                      "text_color": MUTED})
+                        continue
+                    dest = dest_dir / fw.file_name
+                    if dest.exists():
+                        ok.append((d, fw))
+                        if row:
+                            ui(row.bar.set, 1.0)
+                            ui(row.badge.set, tr("✓ есть", "✓ ready"), "ok")
+                            ui(row.status.configure, {"text": tr("Уже в папке", "Already in folder"),
+                                                      "text_color": BADGE["ok"][1]})
+                        continue
+                    path = download(fw.url, dest, fw.size, prog_cb(d), lambda: self.cancel_requested)
+                    if row:
+                        ui(row.status.configure, {"text": tr("Проверка файла…", "Verifying file…"),
+                                                  "text_color": MUTED})
+                    res = verify(path, fw.sha1, fw.sha256, prog_cb(d), lambda: self.cancel_requested)
+                    if res is False:
+                        path.unlink(missing_ok=True)
+                        failed.append((d, tr("ошибка контрольной суммы", "checksum error")))
+                        if row:
+                            ui(row.badge.set, tr("ошибка", "error"), "bad")
+                            ui(row.status.configure, {"text": tr("Ошибка проверки", "Checksum error"),
+                                                      "text_color": BADGE["bad"][1]})
+                        continue
+                    ok.append((d, fw))
+                    if row:
+                        ui(row.bar.set, 1.0)
+                        ui(row.badge.set, tr("✓ скачано", "✓ done"), "ok")
+                        ui(row.status.configure, {"text": tr(f"Скачано iOS {fw.version}", f"Downloaded iOS {fw.version}"),
+                                                  "text_color": BADGE["ok"][1]})
+                except Cancelled:
+                    break
+                except Exception as e:  # noqa: BLE001
+                    failed.append((d, str(e)))
+                    if row:
+                        ui(row.badge.set, tr("ошибка", "error"), "bad")
+                        ui(row.status.configure, {"text": str(e)[:60], "text_color": BADGE["bad"][1]})
+            return ok, failed
+
+        def done(res):
+            ok, failed = res
+            self.app.fw_page.scan()
+            self.set_busy(False)
+            self.show_devices(self.devices)   # пересобрать строки — у телефонов появилась прошивка
+            msg = tr(f"Скачано прошивок: {len(ok)}.", f"Firmware downloaded: {len(ok)}.")
+            if failed:
+                msg += "\n" + tr("Не удалось:", "Failed:") + "\n" + "\n".join(
+                    f"• {model_name(d.product_type)} — {err}" for d, err in failed)
+            if self.cancel_requested:
+                msg = tr(f"Остановлено. Скачано: {len(ok)}. Недокачанные части сохранены.",
+                         f"Stopped. Downloaded: {len(ok)}. Partial files are kept.")
+            messagebox.showinfo(tr("Докачать прошивки", "Get firmware"), msg)
+
+        def fail(e):
+            self.set_busy(False)
+            messagebox.showerror(tr("Докачать прошивки", "Get firmware"), str(e))
+
+        self.bg.run(work, done, fail)
+
     def request_cancel(self) -> None:
+        if self.dl_mode:            # докачка прошивок — безопасно прервать
+            self.cancel_requested = True
+            return
         if messagebox.askyesno(tr("Отмена", "Cancel"),
                                tr("Прервать? Телефоны, где запись уже началась, останутся в Recovery.",
                                   "Abort? Phones where writing has already started will stay in Recovery.")):
@@ -2213,11 +2381,14 @@ class MultiPage(ctk.CTkFrame):
         self.busy = busy
         self.cancel_requested = False
         self.flash_btn.configure(state="disabled" if busy else "normal")
+        self.fetch_btn.configure(state="disabled" if busy else "normal")
+        self.find_btn.configure(state="disabled" if busy else "normal")
         for r in self.rows.values():
             r.set_enabled(not busy)
         if busy:
             self.cancel_btn.grid()
         else:
+            self.dl_mode = False
             self.cancel_btn.grid_remove()
             self.update_info()
 
