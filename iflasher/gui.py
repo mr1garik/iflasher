@@ -27,6 +27,7 @@ from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares
                               clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
                               list_devices, preflight, run_flash, run_flash_plans)
 from iflasher.storage import human_size, library_warnings
+from iflasher.update import RELEASES_PAGE, UpdateInfo, check_for_update
 
 CONFIG = Path.home() / ".iflasher.json"
 
@@ -459,6 +460,9 @@ class AboutDialog(ctk.CTkToplevel):
         ctk.CTkLabel(head, text="iFlasher", font=font(24, True), text_color=TEXT).pack(side="left")
         ctk.CTkLabel(head, text=f"v{__version__}", font=font(12), text_color=MUTED).pack(
             side="left", padx=(8, 0), pady=(10, 0))
+        secondary_button(head, tr("Проверить обновления", "Check for updates"),
+                         lambda: master._check_update(silent=False), width=190).pack(
+            side="right", pady=(6, 0))
 
         body = ctk.CTkScrollableFrame(self, fg_color="transparent")
         body.pack(fill="both", expand=True, padx=20)
@@ -1835,7 +1839,7 @@ class App(ctk.CTk):
 
     def build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
         # верхняя панель: логотип + вкладки + язык + тема
         top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=52)
@@ -1869,9 +1873,26 @@ class App(ctk.CTk):
         link_button(top, tr("О программе", "About"), lambda: AboutDialog(self)).pack(
             side="right", padx=(0, 4))
 
+        # плашка «доступно обновление» (скрыта, пока не найдём новую версию)
+        self.update_bar = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=0, height=40)
+        self.update_bar.grid(row=1, column=0, sticky="ew")
+        self.update_bar.grid_columnconfigure(1, weight=1)
+        self.update_bar.grid_propagate(False)
+        Icon(self.update_bar, "download", 16, "accent", bg=ACCENT_SOFT).grid(row=0, column=0, padx=(20, 8), pady=8)
+        self.update_text = ctk.CTkLabel(self.update_bar, text="", font=font(12, True), text_color=TEXT, anchor="w")
+        self.update_text.grid(row=0, column=1, sticky="w")
+        self.update_btn = ctk.CTkButton(self.update_bar, text=tr("Скачать", "Download"),
+                                        command=self._open_download, width=120, height=28, corner_radius=8,
+                                        font=font(12, True), fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                                        text_color=ACCENT_TEXT)
+        self.update_btn.grid(row=0, column=2, padx=6, pady=6)
+        link_button(self.update_bar, "✕", self._dismiss_update_bar).grid(row=0, column=3, padx=(0, 12))
+        self.update_bar.grid_remove()
+        self._update_info: Optional[UpdateInfo] = None
+
         # полоса устройства (видна всегда)
         strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=44, border_width=0)
-        strip.grid(row=1, column=0, sticky="ew")
+        strip.grid(row=2, column=0, sticky="ew")
         strip.grid_propagate(False)
         self.dot = ctk.CTkLabel(strip, text="●", font=font(14), text_color=MUTED)
         self.dot.pack(side="left", padx=(20, 8))
@@ -1883,7 +1904,7 @@ class App(ctk.CTk):
 
         # контент
         content = ctk.CTkFrame(self, fg_color="transparent")
-        content.grid(row=2, column=0, sticky="nsew", padx=20, pady=16)
+        content.grid(row=3, column=0, sticky="nsew", padx=20, pady=16)
         content.grid_columnconfigure(0, weight=1)
         content.grid_rowconfigure(0, weight=1)
         self.device_page = DevicePage(content, self)
@@ -1897,6 +1918,7 @@ class App(ctk.CTk):
 
         self.show_page("device")
         self.after(500, self.refresh_device)
+        self.after(1500, lambda: self._check_update(silent=True))
 
     def set_language(self, value: str) -> None:
         lang = "en" if value == "EN" else "ru"
@@ -1961,6 +1983,47 @@ class App(ctk.CTk):
                 self.logo.configure(bg=bg)
         except tk.TclError:
             pass
+
+    def _check_update(self, silent: bool = True) -> None:
+        """Проверить, есть ли на GitHub версия новее. silent=True — тихо при запуске."""
+        def done(info):
+            if info:
+                self._show_update_bar(info)
+                if not silent:
+                    messagebox.showinfo(tr("Обновление", "Update"),
+                                        tr(f"Доступна новая версия {info.version}. Нажмите «Скачать».",
+                                           f"A new version {info.version} is available. Click \u00abDownload\u00bb."))
+            elif not silent:
+                messagebox.showinfo(tr("Обновление", "Update"),
+                                    tr("У вас последняя версия.", "You have the latest version."))
+
+        def fail(e):
+            if not silent:
+                messagebox.showwarning(tr("Обновление", "Update"),
+                                       tr("Не удалось проверить обновления. Проверьте подключение к интернету.",
+                                          "Could not check for updates. Check your internet connection."))
+
+        self.bg.run(check_for_update, done, fail)
+
+    def _show_update_bar(self, info: UpdateInfo) -> None:
+        self._update_info = info
+        try:
+            self.update_text.configure(text=tr(
+                f"Доступна новая версия {info.version} — у вас {__version__}",
+                f"New version {info.version} available — you have {__version__}"))
+            self.update_bar.grid()
+        except tk.TclError:
+            pass
+
+    def _dismiss_update_bar(self) -> None:
+        try:
+            self.update_bar.grid_remove()
+        except tk.TclError:
+            pass
+
+    def _open_download(self) -> None:
+        info = getattr(self, "_update_info", None)
+        webbrowser.open((info.asset_url or info.page_url) if info else RELEASES_PAGE)
 
     def set_theme(self, value: str) -> None:
         mode = {self._theme_labels["light"]: "light", self._theme_labels["dark"]: "dark"}.get(value, "system")
