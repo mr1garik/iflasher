@@ -1401,11 +1401,15 @@ class DownloadCenter(ctk.CTkToplevel):
         card = Card(self)
         card.grid(row=2, column=0, sticky="nsew", padx=20)
         card.grid_columnconfigure(0, weight=1)
-        card.grid_rowconfigure(0, weight=1)
-        self.list = ctk.CTkScrollableFrame(card, fg_color="transparent",
-                                           label_text=tr("Доступные прошивки", "Available firmware"),
-                                           label_font=font(12, True), label_text_color=MUTED)
-        self.list.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+        card.grid_rowconfigure(1, weight=1)
+        ctrl = ctk.CTkFrame(card, fg_color="transparent", height=30)
+        ctrl.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 0))
+        ctrl.grid_columnconfigure(0, weight=1)
+        section_head(ctrl, tr("Доступные прошивки", "Available firmware")).grid(row=0, column=0, sticky="w")
+        link_button(ctrl, tr("Выбрать все", "Select all"), self.select_all_current).grid(row=0, column=1)
+        link_button(ctrl, tr("Снять", "Clear"), self.clear_current).grid(row=0, column=2)
+        self.list = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        self.list.grid(row=1, column=0, sticky="nsew", padx=6, pady=(2, 6))
         self.list.grid_columnconfigure(0, weight=1)
         self.hint = ctk.CTkLabel(self.list, text=tr("Загрузка списка…", "Loading list…"),
                                  font=font(12), text_color=MUTED)
@@ -1509,36 +1513,60 @@ class DownloadCenter(ctk.CTkToplevel):
             self._fw_row(r, fw, in_library=fw.build in present)
 
     def _fw_row(self, r: int, fw, in_library: bool) -> None:
-        row = ctk.CTkFrame(self.list, fg_color=HOVER if r % 2 else "transparent", corner_radius=6)
-        row.grid(row=r, column=0, sticky="ew", pady=1)
-        row.grid_columnconfigure(1, weight=1)
+        # компактная строка в одну линию — чтобы влезало больше версий
+        row = ctk.CTkFrame(self.list, fg_color=HOVER if r % 2 else "transparent", corner_radius=4)
+        row.grid(row=r, column=0, sticky="ew")
+        row.grid_columnconfigure(2, weight=1)
         key = (fw.identifier, fw.build)
         var = ctk.BooleanVar(value=key in self.selected)
         state = "normal"
         if in_library:
             var.set(False)
             state = "disabled"
-        cb = ctk.CTkCheckBox(row, text="", variable=var, width=24, checkbox_width=20, checkbox_height=20,
-                             corner_radius=5, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
+        cb = ctk.CTkCheckBox(row, text="", variable=var, width=18, checkbox_width=16, checkbox_height=16,
+                             corner_radius=4, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
                              border_color=BORDER, state=state, command=lambda: self._toggle(key, fw, var))
-        cb.grid(row=0, column=0, padx=(10, 8), pady=6)
-        title = ctk.CTkFrame(row, fg_color="transparent")
-        title.grid(row=0, column=1, sticky="w")
-        ctk.CTkLabel(title, text=f"iOS {fw.version}", font=font(13, True), text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(title, text=f"  {fw.build} · {human_size(fw.size)}", font=font(11),
-                     text_color=MUTED).pack(side="left")
+        cb.grid(row=0, column=0, padx=(10, 8), pady=2)
+        ctk.CTkLabel(row, text=f"iOS {fw.version}", font=font(12, True), text_color=TEXT, width=86,
+                     anchor="w").grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(row, text=f"{fw.build} · {human_size(fw.size)}", font=font(10), text_color=MUTED,
+                     anchor="w").grid(row=0, column=2, sticky="w", padx=(6, 0))
         if in_library:
-            Badge(row, tr("в папке", "in folder"), "ok").grid(row=0, column=2, padx=8)
+            txt, kind = tr("в папке", "in folder"), "ok"
         elif fw.signed:
-            Badge(row, tr("подписывается", "signed"), "ok").grid(row=0, column=2, padx=8)
+            txt, kind = tr("подписывается", "signed"), "ok"
         else:
-            Badge(row, tr("не подписывается", "unsigned"), "info").grid(row=0, column=2, padx=8)
+            txt, kind = tr("не подписывается", "unsigned"), "info"
+        dot = ctk.CTkFrame(row, fg_color="transparent")
+        dot.grid(row=0, column=3, sticky="e", padx=(6, 10))
+        StatusDot(dot, kind).pack(side="left", padx=(0, 4))
+        ctk.CTkLabel(dot, text=txt, font=font(10), text_color=MUTED).pack(side="left")
 
     def _toggle(self, key, fw, var) -> None:
         if var.get():
             self.selected[key] = fw
         else:
             self.selected.pop(key, None)
+        self.update_summary()
+
+    def select_all_current(self) -> None:
+        ident = self._by_label.get(self.model_var.get())
+        if not ident:
+            return
+        present = self._present_builds(ident)
+        for fw in self._catalog.get(ident, []):
+            if fw.build not in present:
+                self.selected[(fw.identifier, fw.build)] = fw
+        self.render_firmwares(ident)
+        self.update_summary()
+
+    def clear_current(self) -> None:
+        ident = self._by_label.get(self.model_var.get())
+        if not ident:
+            return
+        for fw in self._catalog.get(ident, []):
+            self.selected.pop((fw.identifier, fw.build), None)
+        self.render_firmwares(ident)
         self.update_summary()
 
     def update_summary(self) -> None:
