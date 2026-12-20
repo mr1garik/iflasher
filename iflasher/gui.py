@@ -23,7 +23,7 @@ from iflasher.battery import (BatteryReport, Level, PairingState, battery_profil
                               repair_guide, replacement_guide)
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
-from iflasher.catalog import fetch_firmwares
+from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
@@ -1350,6 +1350,62 @@ def _model_choices() -> list[tuple[str, str]]:
     return out
 
 
+class ModelMultiPicker(ctk.CTkToplevel):
+    """Отметить сразу несколько моделей и добавить для каждой последнюю подписанную iOS."""
+
+    def __init__(self, master: "DownloadCenter", choices: list, on_add) -> None:
+        super().__init__(master)
+        self.on_add = on_add
+        self.title(tr("Несколько моделей", "Several models"))
+        self.geometry("420x560")
+        self.minsize(360, 420)
+        self.configure(fg_color=BG)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        ctk.CTkLabel(self, text=tr("Несколько моделей", "Several models"), font=font(18, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=20, pady=(18, 2))
+        ctk.CTkLabel(self, text=tr("Отметьте модели — добавим последнюю подписанную iOS для каждой.",
+                                   "Tick the models — we'll add the latest signed iOS for each."),
+                     font=font(11), text_color=MUTED, anchor="w", justify="left",
+                     wraplength=370).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 8))
+
+        lst = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        lst.grid(row=2, column=0, sticky="nsew", padx=16)
+        lst.grid_columnconfigure(0, weight=1)
+        self.vars: dict[str, ctk.BooleanVar] = {}
+        for r, (label, ident) in enumerate(choices):
+            if ident in self.vars:   # одна модель может иметь несколько идентификаторов — берём первую строку
+                continue
+            v = ctk.BooleanVar(value=False)
+            self.vars[ident] = v
+            ctk.CTkCheckBox(lst, text=label, variable=v, font=font(12), checkbox_width=18, checkbox_height=18,
+                            corner_radius=4, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
+                            border_color=BORDER, text_color=TEXT).grid(row=r, column=0, sticky="w", pady=2)
+
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=3, column=0, sticky="ew", padx=20, pady=14)
+        foot.grid_columnconfigure(2, weight=1)
+        link_button(foot, tr("Отметить все", "Select all"), lambda: self._all(True)).grid(row=0, column=0, sticky="w")
+        link_button(foot, tr("Снять", "Clear"), lambda: self._all(False)).grid(row=0, column=1, sticky="w", padx=(10, 0))
+        primary_button(foot, tr("Добавить последние", "Add latest"), self._confirm,
+                       width=180).grid(row=0, column=3, sticky="e")
+        self.after(50, self.grab_set)
+
+    def _all(self, value: bool) -> None:
+        for v in self.vars.values():
+            v.set(value)
+
+    def _confirm(self) -> None:
+        idents = [i for i, v in self.vars.items() if v.get()]
+        if not idents:
+            messagebox.showinfo(tr("Несколько моделей", "Several models"),
+                                tr("Отметьте хотя бы одну модель.", "Tick at least one model."))
+            return
+        self.on_add(idents)
+        self.destroy()
+
+
 class DownloadCenter(ctk.CTkToplevel):
     """Удобная загрузка нескольких прошивок сразу: выбрать модель, отметить версии, скачать очередью."""
 
@@ -1384,7 +1440,7 @@ class DownloadCenter(ctk.CTkToplevel):
         # выбор модели + папка
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=1, column=0, sticky="ew", padx=20, pady=(8, 6))
-        bar.grid_columnconfigure(1, weight=1)
+        bar.grid_columnconfigure(2, weight=1)
         default = app.device.product_type if (app.device and app.device.product_type) else None
         default_label = next((l for l, i in self._choices if i == default), self._choices[0][0])
         self.model_var = ctk.StringVar(value=default_label)
@@ -1393,9 +1449,11 @@ class DownloadCenter(ctk.CTkToplevel):
                                             fg_color=CARD, button_color=BORDER, button_hover_color=HOVER,
                                             text_color=TEXT, dropdown_font=font(12))
         self.model_menu.grid(row=0, column=0, sticky="w")
+        self.multi_btn = link_button(bar, tr("Несколько моделей…", "Several models…"), self.open_multi_models)
+        self.multi_btn.grid(row=0, column=1, sticky="w", padx=(10, 0))
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
-        self.folder_lbl.grid(row=0, column=1, sticky="e", padx=8)
-        link_button(bar, tr("Папка", "Folder"), self.choose_folder).grid(row=0, column=2)
+        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=8)
+        link_button(bar, tr("Папка", "Folder"), self.choose_folder).grid(row=0, column=3)
 
         # список прошивок модели
         card = Card(self)
@@ -1464,6 +1522,65 @@ class DownloadCenter(ctk.CTkToplevel):
             save_config(self.cfg)
             self._set_folder_label()
             self.load_model()
+
+    # ---- добавить сразу несколько моделей ----
+    def open_multi_models(self) -> None:
+        if self.busy:
+            return
+        ModelMultiPicker(self, self._choices, self._add_latest_for)
+
+    def _add_latest_for(self, idents: list[str]) -> None:
+        """Фоном берём последнюю подписанную iOS для каждой выбранной модели и кладём в корзину."""
+        if self.busy or not idents:
+            return
+        self.busy = True
+        self.model_menu.configure(state="disabled")
+        self.multi_btn.configure(state="disabled")
+        self.dl_btn.configure(state="disabled")
+        self.summary.configure(text=tr("Получаем последние версии…", "Fetching latest versions…"))
+
+        def work():
+            added, missing = [], []
+            for ident in idents:
+                items = self._catalog.get(ident)
+                if items is None:
+                    items = fetch_firmwares(ident)
+                    self._catalog[ident] = items
+                fw = latest_signed(items)
+                if fw is None:
+                    missing.append(ident)
+                    continue
+                if fw.build in self._present_builds(ident):
+                    continue
+                self.selected[(fw.identifier, fw.build)] = fw
+                added.append(fw)
+            return added, missing
+
+        def done(res):
+            added, missing = res
+            self.busy = False
+            self.model_menu.configure(state="normal")
+            self.multi_btn.configure(state="normal")
+            ident = self._by_label.get(self.model_var.get())
+            if ident:
+                self.render_firmwares(ident)
+            self.update_summary()
+            parts = [tr(f"Добавлено версий: {len(added)}.", f"Added versions: {len(added)}.")]
+            if missing:
+                names = ", ".join(model_name(i) for i in missing)
+                parts.append(tr(f"Без подписанных прошивок: {names}.",
+                                f"No signed firmware: {names}."))
+            messagebox.showinfo(tr("Несколько моделей", "Several models"), " ".join(parts))
+
+        def fail(e):
+            self.busy = False
+            self.model_menu.configure(state="normal")
+            self.multi_btn.configure(state="normal")
+            self.update_summary()
+            messagebox.showerror(tr("Ошибка", "Error"),
+                                 tr(f"Не удалось получить списки: {e}", f"Could not fetch lists: {e}"))
+
+        self.bg.run(work, done, fail)
 
     def _present_builds(self, identifier: str) -> set[str]:
         return {i.build for i in self.app.fw_page.library if i.fits(identifier)}
@@ -1590,6 +1707,7 @@ class DownloadCenter(ctk.CTkToplevel):
         self.busy = busy
         self.cancel_requested = False
         self.model_menu.configure(state="disabled" if busy else "normal")
+        self.multi_btn.configure(state="disabled" if busy else "normal")
         self.update_summary()
         if busy:
             self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
