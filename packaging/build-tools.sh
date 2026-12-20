@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Сборка idevicerestore и irecovery со всеми зависимостями libimobiledevice.
-# Windows: запускать в оболочке MSYS2 MINGW64. macOS: Intel, нужны autoconf/automake/libtool/pkg-config/cmake.
+# Windows: запускать в оболочке MSYS2 MINGW64. macOS: Intel или Apple Silicon (ARCH=x86_64|arm64,
+# по умолчанию архитектура раннера); нужны autoconf/automake/libtool/pkg-config/cmake.
 # Использование: packaging/build-tools.sh <папка для готовых утилит>
 set -euo pipefail
 
@@ -12,12 +13,22 @@ mkdir -p "$PREFIX" "$SRC"
 export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PATH="$PREFIX/bin:$PATH"
 
+# Архитектура сборки на macOS: x86_64 (Intel) или arm64 (Apple Silicon, M1+).
+# По умолчанию — архитектура текущего раннера; можно переопределить ARCH=arm64.
+ARCH="${ARCH:-$(uname -m)}"
+
 OS="$(uname -s)"
 if [ "$OS" = "Darwin" ]; then
-  # Старые Intel‑маки: всё собираем под macOS 10.13 и статически, чтобы утилиты не зависели от Homebrew.
-  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-10.13}"
-  export CFLAGS="-arch x86_64 -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET ${CFLAGS:-}"
-  export LDFLAGS="-arch x86_64 -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET ${LDFLAGS:-}"
+  # Статическая сборка, чтобы утилиты не зависели от Homebrew. Минимальная версия macOS
+  # зависит от архитектуры: Intel — 10.13, Apple Silicon — 11.0.
+  if [ "$ARCH" = "arm64" ]; then
+    DEP_DEFAULT="11.0"; OPENSSL_TARGET="darwin64-arm64-cc"
+  else
+    DEP_DEFAULT="10.13"; OPENSSL_TARGET="darwin64-x86_64-cc"
+  fi
+  export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-$DEP_DEFAULT}"
+  export CFLAGS="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET ${CFLAGS:-}"
+  export LDFLAGS="-arch $ARCH -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET ${LDFLAGS:-}"
   export PKG_CONFIG="pkg-config --static"
   JOBS="$(sysctl -n hw.ncpu)"
   LINK_FLAGS=(--enable-static --disable-shared)
@@ -43,7 +54,7 @@ build_libzip() {
   if [ "$OS" = "Darwin" ]; then
     # macOS: статически, под нужную версию и архитектуру.
     extra=(-DBUILD_SHARED_LIBS=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET"
-           -DCMAKE_OSX_ARCHITECTURES=x86_64)
+           -DCMAKE_OSX_ARCHITECTURES="$ARCH")
   else
     # Windows (MINGW64): как раньше с пакетом — динамически (libzip.dll докопируется по ldd).
     extra=(-DBUILD_SHARED_LIBS=ON -G Ninja)
@@ -58,7 +69,7 @@ build_libzip() {
 
 build_macos_deps() {
   fetch "https://github.com/openssl/openssl/releases/download/openssl-$OPENSSL_VERSION/openssl-$OPENSSL_VERSION.tar.gz" "$SRC/openssl"
-  (cd "$SRC/openssl" && ./Configure darwin64-x86_64-cc no-shared no-tests --prefix="$PREFIX" --libdir=lib \
+  (cd "$SRC/openssl" && ./Configure "$OPENSSL_TARGET" no-shared no-tests --prefix="$PREFIX" --libdir=lib \
      && make -j"$JOBS" && make install_sw)
   build_libzip
   mkdir -p "$PREFIX/lib/pkgconfig"
