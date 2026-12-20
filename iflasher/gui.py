@@ -285,7 +285,10 @@ def primary_button(master, text, command, **kw):
 
 
 def secondary_button(master, text, command, danger=False, **kw):
-    return ctk.CTkButton(master, text=text, command=command, height=42, corner_radius=11, font=font(12),
+    kw.setdefault("height", 42)
+    kw.setdefault("corner_radius", 11)
+    kw.setdefault("font", font(12))
+    return ctk.CTkButton(master, text=text, command=command,
                          fg_color="transparent", border_width=1, border_color=BORDER,
                          hover_color=DANGER_SOFT if danger else HOVER,
                          text_color=DANGER if danger else TEXT, **kw)
@@ -1419,8 +1422,11 @@ class ModelMultiPicker(ctk.CTkToplevel):
 
         ctk.CTkLabel(self, text=tr("Несколько моделей", "Several models"), font=font(18, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=20, pady=(18, 2))
-        ctk.CTkLabel(self, text=tr("Отметьте модели — добавим последнюю подписанную iOS для каждой.",
-                                   "Tick the models — we'll add the latest signed iOS for each."),
+        ctk.CTkLabel(self, text=tr(
+                         "Отметьте модели — для каждой добавим последнюю подписанную iOS в список загрузки. "
+                         "Потом нажмите «Скачать выбранные».",
+                         "Tick the models — for each we'll add the latest signed iOS to the download list. "
+                         "Then press “Download selected”."),
                      font=font(11), text_color=MUTED, anchor="w", justify="left",
                      wraplength=370).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 8))
 
@@ -1442,7 +1448,7 @@ class ModelMultiPicker(ctk.CTkToplevel):
         foot.grid_columnconfigure(2, weight=1)
         link_button(foot, tr("Отметить все", "Select all"), lambda: self._all(True)).grid(row=0, column=0, sticky="w")
         link_button(foot, tr("Снять", "Clear"), lambda: self._all(False)).grid(row=0, column=1, sticky="w", padx=(10, 0))
-        primary_button(foot, tr("Добавить последние", "Add latest"), self._confirm,
+        primary_button(foot, tr("Добавить в список", "Add to list"), self._confirm,
                        width=180).grid(row=0, column=3, sticky="e")
         self.after(50, self.grab_set)
 
@@ -1487,8 +1493,9 @@ class DownloadCenter(ctk.CTkToplevel):
         head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(head, text=tr("Загрузка прошивок", "Firmware downloads"), font=font(20, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
-        ctk.CTkLabel(head, text=tr("Отметьте нужные версии (можно у разных моделей) и скачайте все сразу.",
-                                   "Tick the versions you need (across models too) and download them all at once."),
+        ctk.CTkLabel(head, text=tr(
+                         "1. Выберите модель (или «Несколько моделей»)   2. Отметьте версии   3. «Скачать выбранные»",
+                         "1. Pick a model (or “Several models”)   2. Tick versions   3. “Download selected”"),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(2, 0))
 
         # выбор модели + папка
@@ -1503,7 +1510,8 @@ class DownloadCenter(ctk.CTkToplevel):
                                             fg_color=CARD, button_color=BORDER, button_hover_color=HOVER,
                                             text_color=TEXT, dropdown_font=font(12))
         self.model_menu.grid(row=0, column=0, sticky="w")
-        self.multi_btn = link_button(bar, tr("Несколько моделей…", "Several models…"), self.open_multi_models)
+        self.multi_btn = secondary_button(bar, tr("＋ Несколько моделей", "＋ Several models"),
+                                          self.open_multi_models, height=32, width=180)
         self.multi_btn.grid(row=0, column=1, sticky="w", padx=(10, 0))
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
         self.folder_lbl.grid(row=0, column=2, sticky="e", padx=8)
@@ -1619,7 +1627,8 @@ class DownloadCenter(ctk.CTkToplevel):
             if ident:
                 self.render_firmwares(ident)
             self.update_summary()
-            parts = [tr(f"Добавлено версий: {len(added)}.", f"Added versions: {len(added)}.")]
+            parts = [tr(f"Добавлено версий: {len(added)}. Теперь нажмите «Скачать выбранные».",
+                        f"Added versions: {len(added)}. Now press “Download selected”.")]
             if missing:
                 names = ", ".join(model_name(i) for i in missing)
                 parts.append(tr(f"Без подписанных прошивок: {names}.",
@@ -1685,7 +1694,7 @@ class DownloadCenter(ctk.CTkToplevel):
 
     def _fw_row(self, r: int, fw, in_library: bool) -> None:
         # компактная строка в одну линию — чтобы влезало больше версий
-        row = ctk.CTkFrame(self.list, fg_color=HOVER if r % 2 else "transparent", corner_radius=4)
+        row = ctk.CTkFrame(self.list, fg_color=STRIPE if r % 2 else "transparent", corner_radius=4)
         row.grid(row=r, column=0, sticky="ew")
         row.grid_columnconfigure(2, weight=1)
         key = (fw.identifier, fw.build)
@@ -1712,7 +1721,7 @@ class DownloadCenter(ctk.CTkToplevel):
         dot.grid(row=0, column=3, sticky="e", padx=(6, 10))
         StatusDot(dot, kind).pack(side="left", padx=(0, 4))
         ctk.CTkLabel(dot, text=txt, font=font(10), text_color=MUTED).pack(side="left")
-        add_row_hover(row, base=HOVER if r % 2 else "transparent", hover=ACCENT_SOFT)
+        add_row_hover(row, base=STRIPE if r % 2 else "transparent", hover=HOVER)
 
     def _toggle(self, key, fw, var) -> None:
         if var.get():
@@ -1745,10 +1754,11 @@ class DownloadCenter(ctk.CTkToplevel):
         n = len(self.selected)
         total = sum(f.size for f in self.selected.values())
         if n:
-            self.summary.configure(text=tr(f"Выбрано: {n} · ~{human_size(total)}",
-                                           f"Selected: {n} · ~{human_size(total)}"))
+            self.summary.configure(text=tr(f"В списке на загрузку: {n} · ~{human_size(total)}",
+                                           f"In download list: {n} · ~{human_size(total)}"))
         else:
-            self.summary.configure(text=tr("Ничего не выбрано", "Nothing selected"))
+            self.summary.configure(text=tr("Список пуст — отметьте версии выше",
+                                           "List is empty — tick versions above"))
         self.dl_btn.configure(text=tr(f"Скачать выбранные ({n})", f"Download selected ({n})") if n
                               else tr("Скачать выбранные", "Download selected"),
                               state="disabled" if (self.busy or not n) else "normal")
