@@ -95,7 +95,14 @@ jobs:
       - name: Образ .dmg
         run: |
           mkdir -p dmg && cp -R dist/iFlasher.app dmg/ && ln -s /Applications dmg/Applications
-          hdiutil create -volname iFlasher -srcfolder dmg -ov -format UDZO dist/iFlasher-macOS-Intel.dmg
+          # hdiutil на раннерах иногда падает с «Resource busy» (Spotlight) — повторяем.
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname iFlasher -srcfolder dmg -ov -format UDZO dist/iFlasher-macOS-Intel.dmg && break
+            echo "hdiutil: попытка $i не удалась, ждём 15с и пробуем снова…"
+            hdiutil detach "/Volumes/iFlasher" 2>/dev/null || true
+            sleep 15
+          done
+          test -f dist/iFlasher-macOS-Intel.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: macos
