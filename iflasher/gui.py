@@ -82,7 +82,7 @@ SIDEBAR = ("#FFFFFF", "#171717")
 CARD = ("#FFFFFF", "#1C1C1C")
 BORDER = ("#E4E4E7", "#2B2B2B")
 TEXT = ("#111111", "#F2F2F2")
-MUTED = ("#767680", "#9A9AA0")
+MUTED = ("#6B6B73", "#9A9AA0")            # вторичный текст, контраст ≥4.5:1 на светлом фоне
 ACCENT = ("#111111", "#F2F2F2")           # чёрный / белый — акцент
 ACCENT_HOVER = ("#000000", "#E2E2E2")
 ACCENT_TEXT = ("#FFFFFF", "#111111")
@@ -298,8 +298,35 @@ def link_button(master, text, command):
 
 def section_head(master, text: str, **kw):
     """Единый заголовок раздела: маленькие ПРОПИСНЫЕ приглушённые буквы (как в iActivator)."""
-    return ctk.CTkLabel(master, text=text.upper(), font=font(10, True), text_color=MUTED,
+    return ctk.CTkLabel(master, text=text.upper(), font=font(11, True), text_color=MUTED,
                         anchor="w", **kw)
+
+
+def add_row_hover(row, base, hover=HOVER):
+    """Подсветка строки при наведении (craft-floor: состояние hover). base — обычный фон."""
+    def enter(_e=None):
+        try:
+            row.configure(fg_color=hover)
+        except tk.TclError:
+            pass
+
+    def leave(_e=None):
+        try:
+            row.configure(fg_color=base)
+        except tk.TclError:
+            pass
+
+    def bind_all(w):
+        try:
+            w.bind("<Enter>", enter, add="+")
+            w.bind("<Leave>", leave, add="+")
+        except tk.TclError:
+            return
+        for ch in w.winfo_children():
+            bind_all(ch)
+
+    bind_all(row)
+    return row
 
 
 class StatusDot(ctk.CTkLabel):
@@ -1685,6 +1712,7 @@ class DownloadCenter(ctk.CTkToplevel):
         dot.grid(row=0, column=3, sticky="e", padx=(6, 10))
         StatusDot(dot, kind).pack(side="left", padx=(0, 4))
         ctk.CTkLabel(dot, text=txt, font=font(10), text_color=MUTED).pack(side="left")
+        add_row_hover(row, base=HOVER if r % 2 else "transparent", hover=ACCENT_SOFT)
 
     def _toggle(self, key, fw, var) -> None:
         if var.get():
@@ -2078,6 +2106,8 @@ class MultiRow(Card):
             self.cb.configure(state="disabled")
             self.fw_menu.configure(state="disabled")
             self.act_menu.configure(state="disabled")
+
+        add_row_hover(self, base=CARD, hover=HOVER)
 
     @staticmethod
     def _label(fw: IpswInfo) -> str:

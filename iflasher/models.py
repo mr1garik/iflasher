@@ -25,6 +25,8 @@ IPHONE_NAMES = {
     "iPhone17,3": "iPhone 16", "iPhone17,4": "iPhone 16 Plus",
     "iPhone17,1": "iPhone 16 Pro", "iPhone17,2": "iPhone 16 Pro Max",
     "iPhone17,5": "iPhone 16e",
+    "iPhone18,1": "iPhone 17 Pro", "iPhone18,2": "iPhone 17 Pro Max",
+    "iPhone18,3": "iPhone 17", "iPhone18,4": "iPhone Air",
 }
 
 
@@ -42,6 +44,14 @@ def phone_art_id(product_type: Optional[str]) -> Optional[str]:
         return None
     n = model_name(product_type)
     # Pro-линейки проверяем раньше базовых (их имена содержат те же числа)
+    if "18 Pro" in n:
+        return "iphone-18-pro"
+    if "18" in n:
+        return "iphone-18"
+    if "17 Pro" in n:
+        return "iphone-17-pro"
+    if ("17" in n) or ("Air" in n):
+        return "iphone-17"
     if "16 Pro" in n:
         return "iphone-16-pro"
     if "16e" in n:

@@ -78,5 +78,45 @@
     "h": 302,
     "r": 30,
     "cam": "triple_square_lg"
+  },
+  {
+    "id": "iphone-17",
+    "name": "iPhone 17 / Air",
+    "years": "2025",
+    "screen": "6.3\"",
+    "w": 152,
+    "h": 302,
+    "r": 30,
+    "cam": "dual_pill_17"
+  },
+  {
+    "id": "iphone-17-pro",
+    "name": "iPhone 17 Pro",
+    "years": "2025",
+    "screen": "6.3\"",
+    "w": 152,
+    "h": 302,
+    "r": 30,
+    "cam": "triple_bar_17"
+  },
+  {
+    "id": "iphone-18",
+    "name": "iPhone 18",
+    "years": "2026",
+    "screen": "6.3\"",
+    "w": 152,
+    "h": 302,
+    "r": 30,
+    "cam": "dual_pill_18"
+  },
+  {
+    "id": "iphone-18-pro",
+    "name": "iPhone 18 Pro",
+    "years": "2026",
+    "screen": "6.3\"",
+    "w": 152,
+    "h": 302,
+    "r": 30,
+    "cam": "triple_bar_18"
   }
 ]
