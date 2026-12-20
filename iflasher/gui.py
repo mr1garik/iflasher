@@ -2462,9 +2462,69 @@ class MultiPage(ctk.CTkFrame):
             row.on(kind, data)
 
 
+# ---------- вкладка «Прошивка»: один телефон или партия в одном месте ----------
+
+class FlashPage(ctk.CTkFrame):
+    """Единая вкладка «Прошивка». Переключатель «Один телефон / Несколько телефонов»
+    держит оба режима в одном месте, чтобы не было двух отдельных вкладок."""
+
+    SINGLE = "single"
+    MULTI = "multi"
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        self._one = tr("Один телефон", "One phone")
+        self._many = tr("Несколько телефонов", "Several phones")
+        self.mode = ctk.CTkSegmentedButton(bar, values=[self._one, self._many], command=self._switch,
+                                           font=font(12), fg_color=BORDER, unselected_color=BORDER,
+                                           text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
+                                           height=30)
+        self.mode.set(self._one)
+        self.mode.pack(side="left")
+        self.hint = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED)
+        self.hint.pack(side="left", padx=12)
+
+        holder = ctk.CTkFrame(self, fg_color="transparent")
+        holder.grid(row=1, column=0, sticky="nsew")
+        holder.grid_columnconfigure(0, weight=1)
+        holder.grid_rowconfigure(0, weight=1)
+        # оба режима переиспользуют прежние страницы; ссылки app.fw_page/app.multi_page сохраняются
+        app.fw_page = FirmwarePage(holder, app)
+        app.multi_page = MultiPage(holder, app)
+        app.fw_page.grid(row=0, column=0, sticky="nsew")
+        app.multi_page.grid(row=0, column=0, sticky="nsew")
+
+        self.current = self.SINGLE
+        self.show_mode(self.SINGLE)
+
+    def _switch(self, value: str) -> None:
+        self.show_mode(self.MULTI if value == self._many else self.SINGLE)
+
+    def show_mode(self, which: str) -> None:
+        self.current = which
+        if which == self.MULTI:
+            self.mode.set(self._many)
+            self.hint.configure(text=tr("Прошивка нескольких телефонов сразу", "Flash several phones at once"))
+            self.app.multi_page.tkraise()
+            self.app.multi_page.on_show()
+        else:
+            self.mode.set(self._one)
+            self.hint.configure(text=tr("Прошивка одного подключённого телефона", "Flash one connected phone"))
+            self.app.fw_page.tkraise()
+
+    def on_show(self) -> None:
+        self.show_mode(self.current)
+
+
 # ---------- окно ----------
 
-TAB_KEYS = ["device", "fw", "multi", "battery"]
+TAB_KEYS = ["device", "fw", "battery"]
 TAB_ICONS = {"device": "phone", "fw": "download", "multi": "layers", "battery": "battery"}
 
 
@@ -2561,11 +2621,9 @@ class App(ctk.CTk):
         content.grid_columnconfigure(0, weight=1)
         content.grid_rowconfigure(0, weight=1)
         self.device_page = DevicePage(content, self)
-        self.fw_page = FirmwarePage(content, self)
-        self.multi_page = MultiPage(content, self)
+        self.flash_page = FlashPage(content, self)   # создаёт self.fw_page и self.multi_page
         self.battery_page = BatteryPage(content, self)
-        self.pages = {"device": self.device_page, "fw": self.fw_page, "multi": self.multi_page,
-                      "battery": self.battery_page}
+        self.pages = {"device": self.device_page, "fw": self.flash_page, "battery": self.battery_page}
         for p in self.pages.values():
             p.grid(row=0, column=0, sticky="nsew")
 
@@ -2594,9 +2652,16 @@ class App(ctk.CTk):
         self.build_ui()
 
     def show_page(self, key: str) -> None:
-        self.pages[key].tkraise()
+        # «multi» приходит с плитки на главной — открываем вкладку «Прошивка» в режиме партии
         if key == "multi":
-            self.multi_page.on_show()
+            self.flash_page.tkraise()
+            self.flash_page.show_mode(FlashPage.MULTI)
+            for k, b in self.nav.items():
+                b.set_active(k == "fw")
+            return
+        self.pages[key].tkraise()
+        if key == "fw":
+            self.flash_page.on_show()
         for k, b in self.nav.items():
             b.set_active(k == key)
 
