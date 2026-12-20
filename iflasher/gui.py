@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import sys
 import threading
 import tkinter as tk
@@ -22,7 +23,9 @@ from iflasher.battery import (BatteryReport, Level, PairingState, battery_profil
                               repair_guide, replacement_guide)
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
-from iflasher.models import model_name
+from iflasher.catalog import fetch_firmwares
+from iflasher.download import Cancelled
+from iflasher.models import IPHONE_NAMES, model_name
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
                               clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
                               list_devices, preflight, run_flash, run_flash_plans)
@@ -878,8 +881,10 @@ class FirmwarePage(ctk.CTkFrame):
         actions.grid(row=0, column=2, rowspan=2, padx=16)
         primary_button(actions, tr("Выбрать файл .ipsw", "Choose .ipsw file"), self.open_file, width=180).pack(
             side="left", padx=4)
-        secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=170).pack(
+        secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=160).pack(
             side="left", padx=4)
+        secondary_button(actions, tr("Загрузить прошивки…", "Download firmware…"),
+                         self.open_download_center, width=175).pack(side="left", padx=4)
 
         # панель над таблицей
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -1320,6 +1325,337 @@ class FirmwarePage(ctk.CTkFrame):
     def do_exit_recovery(self) -> None:
         self.bg.run(exit_recovery, lambda _: self.status.configure(
             text=tr("Телефон перезагружается…", "The phone is restarting…")))
+
+    def open_download_center(self) -> None:
+        DownloadCenter(self.app)
+
+
+# ---------- центр загрузки прошивок (несколько сразу) ----------
+
+def _model_choices() -> list[tuple[str, str]]:
+    """Список (подпись, идентификатор) моделей iPhone, новые сверху."""
+    def key(identifier: str) -> tuple[int, int]:
+        m = re.match(r"iPhone(\d+),(\d+)", identifier)
+        return (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+
+    ids = sorted(IPHONE_NAMES, key=key, reverse=True)
+    name_counts: dict[str, int] = {}
+    for i in ids:
+        name_counts[model_name(i)] = name_counts.get(model_name(i), 0) + 1
+    out = []
+    for i in ids:
+        name = model_name(i)
+        label = f"{name} ({i})" if name_counts[name] > 1 else name
+        out.append((label, i))
+    return out
+
+
+class DownloadCenter(ctk.CTkToplevel):
+    """Удобная загрузка нескольких прошивок сразу: выбрать модель, отметить версии, скачать очередью."""
+
+    def __init__(self, app: "App") -> None:
+        super().__init__(app)
+        self.app = app
+        self.cfg = app.cfg
+        self.title(tr("Загрузка прошивок", "Firmware downloads"))
+        self.geometry("720x640")
+        self.minsize(640, 520)
+        self.configure(fg_color=BG)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(2, weight=1)
+
+        self._choices = _model_choices()
+        self._by_label = {lbl: ident for lbl, ident in self._choices}
+        self._catalog: dict[str, list] = {}           # identifier -> list[RemoteFirmware]
+        self.selected: dict[tuple, Any] = {}          # (identifier, build) -> RemoteFirmware
+        self.cancel_requested = False
+        self.busy = False
+
+        # шапка
+        head = ctk.CTkFrame(self, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=20, pady=(18, 6))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(head, text=tr("Загрузка прошивок", "Firmware downloads"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(head, text=tr("Отметьте нужные версии (можно у разных моделей) и скачайте все сразу.",
+                                   "Tick the versions you need (across models too) and download them all at once."),
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(2, 0))
+
+        # выбор модели + папка
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=1, column=0, sticky="ew", padx=20, pady=(8, 6))
+        bar.grid_columnconfigure(1, weight=1)
+        default = app.device.product_type if (app.device and app.device.product_type) else None
+        default_label = next((l for l, i in self._choices if i == default), self._choices[0][0])
+        self.model_var = ctk.StringVar(value=default_label)
+        self.model_menu = ctk.CTkOptionMenu(bar, variable=self.model_var, values=[l for l, _ in self._choices],
+                                            command=lambda _: self.load_model(), width=240, font=font(12),
+                                            fg_color=CARD, button_color=BORDER, button_hover_color=HOVER,
+                                            text_color=TEXT, dropdown_font=font(12))
+        self.model_menu.grid(row=0, column=0, sticky="w")
+        self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
+        self.folder_lbl.grid(row=0, column=1, sticky="e", padx=8)
+        link_button(bar, tr("Папка", "Folder"), self.choose_folder).grid(row=0, column=2)
+
+        # список прошивок модели
+        card = Card(self)
+        card.grid(row=2, column=0, sticky="nsew", padx=20)
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(0, weight=1)
+        self.list = ctk.CTkScrollableFrame(card, fg_color="transparent",
+                                           label_text=tr("Доступные прошивки", "Available firmware"),
+                                           label_font=font(12, True), label_text_color=MUTED)
+        self.list.grid(row=0, column=0, sticky="nsew", padx=6, pady=6)
+        self.list.grid_columnconfigure(0, weight=1)
+        self.hint = ctk.CTkLabel(self.list, text=tr("Загрузка списка…", "Loading list…"),
+                                 font=font(12), text_color=MUTED)
+        self.hint.grid(row=0, column=0, sticky="w", padx=8, pady=8)
+
+        # низ: сводка + кнопки + прогресс
+        foot = ctk.CTkFrame(self, fg_color="transparent")
+        foot.grid(row=3, column=0, sticky="ew", padx=20, pady=(8, 16))
+        foot.grid_columnconfigure(0, weight=1)
+        self.summary = ctk.CTkLabel(foot, text="", font=font(12), text_color=TEXT, anchor="w")
+        self.summary.grid(row=0, column=0, sticky="w")
+        self.dl_btn = primary_button(foot, tr("Скачать выбранные", "Download selected"),
+                                     self.download_selected, width=210)
+        self.dl_btn.grid(row=0, column=1, padx=(8, 0))
+
+        self.prog = Card(self)
+        self.prog.grid_columnconfigure(0, weight=1)
+        self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(13, True), text_color=TEXT, anchor="w")
+        self.prog_title.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 0))
+        self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(18, True), text_color=ACCENT)
+        self.prog_pct.grid(row=0, column=1, rowspan=2, padx=16)
+        self.prog_sub = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
+        self.prog_sub.grid(row=1, column=0, sticky="w", padx=16)
+        self.prog_bar = ctk.CTkProgressBar(self.prog, height=8, corner_radius=4, progress_color=ACCENT)
+        self.prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
+        self.overall = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
+        self.overall.grid(row=3, column=0, sticky="w", padx=16)
+        self.cancel_btn = link_button(self.prog, tr("Отмена", "Cancel"), self.request_cancel)
+        self.cancel_btn.grid(row=3, column=1, sticky="e", padx=16, pady=(0, 10))
+
+        self._set_folder_label()
+        self.update_summary()
+        self.after(50, self.grab_set)
+        self.after(120, self.load_model)
+
+    # ---- служебное ----
+    @property
+    def bg(self) -> Background:
+        return self.app.bg
+
+    def _set_folder_label(self) -> None:
+        folder = self.cfg.get("library", "")
+        if not folder:
+            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"), text_color=BADGE["warn"][1])
+        else:
+            self.folder_lbl.configure(text=(folder if len(folder) <= 46 else "…" + folder[-45:]), text_color=MUTED)
+
+    def choose_folder(self) -> None:
+        folder = filedialog.askdirectory(title=tr("Папка с прошивками .ipsw", "Folder with .ipsw firmware"))
+        if folder:
+            self.cfg["library"] = folder
+            save_config(self.cfg)
+            self._set_folder_label()
+            self.load_model()
+
+    def _present_builds(self, identifier: str) -> set[str]:
+        return {i.build for i in self.app.fw_page.library if i.fits(identifier)}
+
+    # ---- загрузка каталога модели ----
+    def load_model(self) -> None:
+        ident = self._by_label.get(self.model_var.get())
+        if not ident:
+            return
+        if ident in self._catalog:
+            self.render_firmwares(ident)
+            return
+        for w in self.list.winfo_children():
+            w.destroy()
+        self.hint = ctk.CTkLabel(self.list, text=tr("Загрузка списка…", "Loading list…"),
+                                 font=font(12), text_color=MUTED)
+        self.hint.grid(row=0, column=0, sticky="w", padx=8, pady=8)
+
+        def work():
+            return fetch_firmwares(ident)
+
+        def done(items):
+            self._catalog[ident] = items
+            if self.model_var.get() and self._by_label.get(self.model_var.get()) == ident:
+                self.render_firmwares(ident)
+
+        def fail(e):
+            for w in self.list.winfo_children():
+                w.destroy()
+            ctk.CTkLabel(self.list, text=tr(f"Не удалось получить список: {e}", f"Could not fetch the list: {e}"),
+                         font=font(12), text_color=BADGE["bad"][1], anchor="w", justify="left",
+                         wraplength=560).grid(row=0, column=0, sticky="w", padx=8, pady=8)
+
+        self.bg.run(work, done, fail)
+
+    def render_firmwares(self, identifier: str) -> None:
+        for w in self.list.winfo_children():
+            w.destroy()
+        items = self._catalog.get(identifier, [])
+        present = self._present_builds(identifier)
+        if not items:
+            ctk.CTkLabel(self.list, text=tr("Для этой модели прошивок не найдено.",
+                                            "No firmware found for this model."),
+                         font=font(12), text_color=MUTED).grid(row=0, column=0, sticky="w", padx=8, pady=8)
+            return
+        for r, fw in enumerate(items):
+            self._fw_row(r, fw, in_library=fw.build in present)
+
+    def _fw_row(self, r: int, fw, in_library: bool) -> None:
+        row = ctk.CTkFrame(self.list, fg_color=HOVER if r % 2 else "transparent", corner_radius=6)
+        row.grid(row=r, column=0, sticky="ew", pady=1)
+        row.grid_columnconfigure(1, weight=1)
+        key = (fw.identifier, fw.build)
+        var = ctk.BooleanVar(value=key in self.selected)
+        state = "normal"
+        if in_library:
+            var.set(False)
+            state = "disabled"
+        cb = ctk.CTkCheckBox(row, text="", variable=var, width=24, checkbox_width=20, checkbox_height=20,
+                             corner_radius=5, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
+                             border_color=BORDER, state=state, command=lambda: self._toggle(key, fw, var))
+        cb.grid(row=0, column=0, padx=(10, 8), pady=6)
+        title = ctk.CTkFrame(row, fg_color="transparent")
+        title.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(title, text=f"iOS {fw.version}", font=font(13, True), text_color=TEXT).pack(side="left")
+        ctk.CTkLabel(title, text=f"  {fw.build} · {human_size(fw.size)}", font=font(11),
+                     text_color=MUTED).pack(side="left")
+        if in_library:
+            Badge(row, tr("в папке", "in folder"), "ok").grid(row=0, column=2, padx=8)
+        elif fw.signed:
+            Badge(row, tr("подписывается", "signed"), "ok").grid(row=0, column=2, padx=8)
+        else:
+            Badge(row, tr("не подписывается", "unsigned"), "info").grid(row=0, column=2, padx=8)
+
+    def _toggle(self, key, fw, var) -> None:
+        if var.get():
+            self.selected[key] = fw
+        else:
+            self.selected.pop(key, None)
+        self.update_summary()
+
+    def update_summary(self) -> None:
+        n = len(self.selected)
+        total = sum(f.size for f in self.selected.values())
+        if n:
+            self.summary.configure(text=tr(f"Выбрано: {n} · ~{human_size(total)}",
+                                           f"Selected: {n} · ~{human_size(total)}"))
+        else:
+            self.summary.configure(text=tr("Ничего не выбрано", "Nothing selected"))
+        self.dl_btn.configure(text=tr(f"Скачать выбранные ({n})", f"Download selected ({n})") if n
+                              else tr("Скачать выбранные", "Download selected"),
+                              state="disabled" if (self.busy or not n) else "normal")
+
+    # ---- очередь загрузки ----
+    def request_cancel(self) -> None:
+        self.cancel_requested = True
+        self.prog_title.configure(text=tr("Останавливаем…", "Stopping…"))
+
+    def set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.cancel_requested = False
+        self.model_menu.configure(state="disabled" if busy else "normal")
+        self.update_summary()
+        if busy:
+            self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
+        else:
+            self.prog.grid_remove()
+
+    def download_selected(self) -> None:
+        if self.busy or not self.selected:
+            return
+        folder = self.cfg.get("library", "")
+        if not folder:
+            messagebox.showinfo(tr("Папка", "Folder"), tr("Сначала выберите папку для прошивок.",
+                                                          "Choose a firmware folder first."))
+            self.choose_folder()
+            return
+        warns = library_warnings(folder, need_write=True)
+        if warns:
+            messagebox.showerror(tr("Папка", "Folder"), "\n".join(warns))
+            return
+        queue_items = list(self.selected.values())
+        n = len(queue_items)
+        if not messagebox.askyesno(tr("Загрузка прошивок", "Firmware downloads"),
+                                   tr(f"Скачать {n} шт. в папку:\n{folder}?",
+                                      f"Download {n} file(s) to:\n{folder}?")):
+            return
+        self.set_busy(True)
+        from iflasher.download import download, verify
+        dest_dir = Path(folder)
+
+        def ui(fn, *a):
+            self.bg.ui(fn, *a)
+
+        def file_prog(what):
+            def cb(done, total):
+                if total:
+                    ui(self.prog_bar.set, done / total)
+                    ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
+                    ui(self.prog_sub.configure,
+                       {"text": f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"})
+            return cb
+
+        def work():
+            done_ok, failed = [], []
+            for idx, fw in enumerate(queue_items, 1):
+                if self.cancel_requested:
+                    break
+                ui(self.prog_title.configure, {"text": tr(
+                    f"iOS {fw.version} · {model_name(fw.identifier)}",
+                    f"iOS {fw.version} · {model_name(fw.identifier)}")})
+                ui(self.overall.configure, {"text": tr(f"Файл {idx} из {n}", f"File {idx} of {n}")})
+                ui(self.prog_bar.set, 0)
+                dest = dest_dir / fw.file_name
+                if dest.exists():
+                    done_ok.append(fw)
+                    continue
+                try:
+                    path = download(fw.url, dest, fw.size, file_prog(tr("Скачано", "Downloaded")),
+                                    lambda: self.cancel_requested)
+                    ui(self.prog_sub.configure, {"text": tr("Проверка файла…", "Verifying file…")})
+                    ok = verify(path, fw.sha1, fw.sha256, file_prog(tr("Проверено", "Verified")),
+                                lambda: self.cancel_requested)
+                    if ok is False:
+                        path.unlink(missing_ok=True)
+                        failed.append((fw, tr("ошибка контрольной суммы", "checksum error")))
+                    else:
+                        done_ok.append(fw)
+                except Cancelled:
+                    break
+                except Exception as e:  # noqa: BLE001
+                    failed.append((fw, str(e)))
+            return done_ok, failed
+
+        def done(res):
+            ok, failed = res
+            self.set_busy(False)
+            for fw in ok:
+                self.selected.pop((fw.identifier, fw.build), None)
+            self.app.fw_page.scan()
+            self.load_model()
+            self.update_summary()
+            msg = tr(f"Скачано: {len(ok)}.", f"Downloaded: {len(ok)}.")
+            if failed:
+                msg += "\n" + tr("Не удалось:", "Failed:") + "\n" + "\n".join(
+                    f"• iOS {fw.version} — {err}" for fw, err in failed)
+            if self.cancel_requested or (not ok and not failed):
+                msg = tr(f"Остановлено. Скачано: {len(ok)}. Недокачанные части сохранены.",
+                         f"Stopped. Downloaded: {len(ok)}. Partial files are kept.")
+            messagebox.showinfo(tr("Загрузка прошивок", "Firmware downloads"), msg)
+
+        def fail(e):
+            self.set_busy(False)
+            messagebox.showerror(tr("Загрузка прошивок", "Firmware downloads"), str(e))
+
+        self.bg.run(work, done, fail)
 
 
 # ---------- страница «Аккумулятор» (плотная) ----------
