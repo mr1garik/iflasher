@@ -934,8 +934,10 @@ class DevicePage(ctk.CTkFrame):
         left = Card(self)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         left.grid_columnconfigure(0, weight=1)
+        # карточка телефона: устройство, память и кнопки действий — всё вместе,
+        # чтобы кнопки были прямо у телефона, а не отрывались вниз
         hero = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=12)
-        hero.grid(row=0, column=0, sticky="ew", padx=10, pady=10)
+        hero.grid(row=0, column=0, sticky="new", padx=10, pady=10)
         hero.grid_columnconfigure(0, weight=1)
         self.phone = PhoneVisual(hero)
         self.phone.grid(row=0, column=0, pady=(18, 10))
@@ -944,10 +946,10 @@ class DevicePage(ctk.CTkFrame):
         self.model = ctk.CTkLabel(hero, text="", font=font(12), text_color=MUTED)
         self.model.grid(row=2, column=0, padx=16, pady=(2, 10))
         self.badges = ctk.CTkFrame(hero, fg_color="transparent")
-        self.badges.grid(row=3, column=0, pady=(0, 16))
-        # полоса заполнения памяти
-        self.storage = ctk.CTkFrame(left, fg_color="transparent")
-        self.storage.grid(row=4, column=0, sticky="ew", padx=16, pady=(4, 8))
+        self.badges.grid(row=3, column=0, pady=(0, 12))
+        # полоса заполнения памяти (внутри карточки телефона)
+        self.storage = ctk.CTkFrame(hero, fg_color="transparent")
+        self.storage.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 10))
         self.storage.grid_columnconfigure(0, weight=1)
         self.storage_lbl = ctk.CTkLabel(self.storage, text="", font=font(11), text_color=MUTED, anchor="w")
         self.storage_lbl.grid(row=0, column=0, sticky="w")
@@ -957,9 +959,9 @@ class DevicePage(ctk.CTkFrame):
         self.storage_sub = ctk.CTkLabel(self.storage, text="", font=font(10), text_color=MUTED, anchor="w")
         self.storage_sub.grid(row=2, column=0, sticky="w", pady=(2, 0))
         self.storage.grid_remove()
-
-        self.quick = ctk.CTkFrame(left, fg_color="transparent")
-        self.quick.grid(row=5, column=0, sticky="ew", padx=14, pady=(6, 14))
+        # кнопки действий — внутри карточки, сразу под устройством
+        self.quick = ctk.CTkFrame(hero, fg_color="transparent")
+        self.quick.grid(row=5, column=0, sticky="ew", padx=12, pady=(0, 12))
         self.quick.grid_columnconfigure(0, weight=1)
         primary_button(self.quick, tr("Прошить", "Flash"), lambda: app.show_page("fw")).grid(
             row=0, column=0, sticky="ew", pady=3)
