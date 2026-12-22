@@ -1,0 +1,9 @@
+Шрифт Inter распространяется по лицензии SIL Open Font License 1.1.
+The Inter font is licensed under the SIL Open Font License, Version 1.1.
+
+Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)
+
+Полный текст лицензии: https://openfontlicense.org/open-font-license-official-text/
+Проект шрифта: https://rsms.me/inter/
+
+Вшитые файлы: Inter-Regular.otf, Inter-Medium.otf, Inter-Bold.otf.

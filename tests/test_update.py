@@ -26,8 +26,23 @@ def test_platform_asset_picks_by_os(monkeypatch):
         {"name": "iFlasher-macOS-Intel.dmg", "browser_download_url": "http://x/mac.dmg"},
     ]
     monkeypatch.setattr(up.sys, "platform", "win32")
-    assert up._platform_asset(assets) == "http://x/win.exe"
+    assert up._platform_asset(assets)["browser_download_url"] == "http://x/win.exe"
     monkeypatch.setattr(up.sys, "platform", "darwin")
-    assert up._platform_asset(assets) == "http://x/mac.dmg"
+    assert up._platform_asset(assets)["browser_download_url"] == "http://x/mac.dmg"
     monkeypatch.setattr(up.sys, "platform", "linux")
     assert up._platform_asset(assets) is None
+
+
+def test_can_self_update_false_from_source(monkeypatch):
+    # Запуск из исходников (не упаковано) — автообновление недоступно.
+    monkeypatch.setattr(up.sys, "frozen", False, raising=False)
+    assert up.can_self_update() is False
+
+
+def test_install_update_refuses_without_asset():
+    info = up.UpdateInfo(version="9.9.9", page_url="http://x", asset_url=None)
+    try:
+        up.install_update(info)
+        assert False, "ожидалась ошибка"
+    except up.UpdateError:
+        pass

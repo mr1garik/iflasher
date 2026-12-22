@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import queue
 import re
 import sys
@@ -33,7 +34,8 @@ from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares
                               clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
                               list_devices, preflight, run_flash, run_flash_plans)
 from iflasher.storage import human_size, library_warnings
-from iflasher.update import RELEASES_PAGE, UpdateInfo, check_for_update
+from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
+                             install_update)
 
 CONFIG = Path.home() / ".iflasher.json"
 
@@ -275,8 +277,27 @@ def loading_row(parent, text: str, *, bg=CARD):
     return fr
 
 
+def _load_bundled_fonts() -> bool:
+    """Подгружает вшитый Inter (читаемый, с кириллицей). Работает на Windows и Linux;
+    на macOS CustomTkinter не умеет грузить шрифт из файла — вернёт False."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    fdir = base / "iflasher" / "assets" / "fonts"
+    ok = False
+    for name in ("Inter-Regular.otf", "Inter-Medium.otf", "Inter-Bold.otf"):
+        p = fdir / name
+        if p.exists():
+            try:
+                if ctk.FontManager.load_font(str(p)):
+                    ok = True
+            except Exception:
+                pass
+    return ok
+
+
 def _ui_font_family() -> str:
-    """Родной системный шрифт интерфейса — чисто и привычно, как в iActivator."""
+    """Шрифт интерфейса: вшитый Inter там, где его можно загрузить, иначе системный."""
+    if _load_bundled_fonts():
+        return "Inter"
     if sys.platform.startswith("win"):
         return "Segoe UI"
     if sys.platform == "darwin":
@@ -284,7 +305,16 @@ def _ui_font_family() -> str:
     return "Roboto"  # запасной (CustomTkinter поставляет его на Linux)
 
 
+def _mono_family() -> str:
+    if sys.platform.startswith("win"):
+        return "Consolas"
+    if sys.platform == "darwin":
+        return "Menlo"
+    return "DejaVu Sans Mono"
+
+
 UI_FONT = _ui_font_family()
+MONO_FONT = _mono_family()
 
 
 def font(size: int = 13, bold: bool = False) -> ctk.CTkFont:
@@ -292,7 +322,7 @@ def font(size: int = 13, bold: bool = False) -> ctk.CTkFont:
 
 
 def mono(size: int = 12) -> ctk.CTkFont:
-    return ctk.CTkFont(family="Courier", size=size)
+    return ctk.CTkFont(family=MONO_FONT, size=size)
 
 
 # ---------- линейные иконки на холсте (без PIL/ImageTk — надёжно в сборке) ----------
@@ -3508,10 +3538,16 @@ class App(ctk.CTk):
 
     def _show_update_bar(self, info: UpdateInfo) -> None:
         self._update_info = info
+        self._updating = False
         try:
             self.update_text.configure(text=tr(
                 f"Доступна новая версия {info.version} — у вас {__version__}",
                 f"New version {info.version} available — you have {__version__}"))
+            # Если программа установлена — предлагаем обновиться прямо здесь; иначе открываем страницу.
+            if can_self_update() and info.asset_url:
+                self.update_btn.configure(text=tr("Обновить сейчас", "Update now"), command=self._update_now)
+            else:
+                self.update_btn.configure(text=tr("Скачать", "Download"), command=self._open_download)
             self.update_bar.grid()
         except tk.TclError:
             pass
@@ -3525,6 +3561,46 @@ class App(ctk.CTk):
     def _open_download(self) -> None:
         info = getattr(self, "_update_info", None)
         webbrowser.open((info.asset_url or info.page_url) if info else RELEASES_PAGE)
+
+    def _update_now(self) -> None:
+        """Скачать и установить обновление на месте, затем перезапустить программу."""
+        info = getattr(self, "_update_info", None)
+        if not info or getattr(self, "_updating", False):
+            return
+        if not messagebox.askyesno(
+                tr("Обновление", "Update"),
+                tr(f"Скачать и установить версию {info.version}? Программа закроется и откроется заново.",
+                   f"Download and install version {info.version}? The app will close and reopen.")):
+            return
+        self._updating = True
+        self.update_btn.configure(state="disabled")
+
+        def on_prog(done, total):
+            pct = f" {done * 100 // total}%" if total else ""
+            self.bg.ui(self.update_text.configure,
+                       {"text": tr(f"Загрузка обновления…{pct}", f"Downloading update…{pct}")})
+
+        def work():
+            install_update(info, progress=lambda d, t: on_prog(d, t))
+            return True
+
+        def done(_res):
+            self.update_text.configure(text=tr("Устанавливаю и перезапускаю…", "Installing and restarting…"))
+            # Даём помощнику/установщику отцепиться, затем выходим, чтобы файлы освободились.
+            self.after(500, lambda: os._exit(0))
+
+        def fail(e):
+            self._updating = False
+            self.update_btn.configure(state="normal")
+            self._show_update_bar(info)  # вернуть обычный текст/кнопку
+            msg = str(e) if isinstance(e, UpdateError) else tr(
+                "Не удалось установить обновление. Попробуйте скачать вручную.",
+                "Could not install the update. Try downloading it manually.")
+            if messagebox.askyesno(tr("Обновление", "Update"),
+                                   msg + "\n\n" + tr("Открыть страницу загрузки?", "Open the download page?")):
+                self._open_download()
+
+        self.bg.run(work, done, fail)
 
     def set_theme(self, value: str) -> None:
         mode = {self._theme_labels["light"]: "light", self._theme_labels["dark"]: "dark"}.get(value, "system")
