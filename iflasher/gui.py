@@ -3639,7 +3639,7 @@ class App(ctk.CTk):
 
     def build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(4, weight=1)
 
         # верхняя панель: логотип + вкладки + язык + тема
         top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=52)
@@ -3689,9 +3689,28 @@ class App(ctk.CTk):
         self.update_bar.grid_remove()
         self._update_info: Optional[UpdateInfo] = None
 
+        # плашка «нет драйвера Apple» (Windows; скрыта, пока драйвер на месте)
+        self.driver_bar = ctk.CTkFrame(self, fg_color=BADGE["warn"][0], corner_radius=0, height=42)
+        self.driver_bar.grid(row=2, column=0, sticky="ew")
+        self.driver_bar.grid_columnconfigure(1, weight=1)
+        self.driver_bar.grid_propagate(False)
+        Icon(self.driver_bar, "info", 16, "text", bg=BADGE["warn"][0]).grid(row=0, column=0, padx=(20, 8), pady=8)
+        self.driver_text = ctk.CTkLabel(
+            self.driver_bar,
+            text=tr("Драйвер Apple не найден — iPhone по USB не подключится. Установите «Apple Devices».",
+                    "Apple driver not found — iPhone won't connect over USB. Install \u00abApple Devices\u00bb."),
+            font=font(12, True), text_color=BADGE["warn"][1], anchor="w")
+        self.driver_text.grid(row=0, column=1, sticky="w")
+        ctk.CTkButton(self.driver_bar, text=tr("Установить Apple Devices", "Install Apple Devices"),
+                      command=self._install_driver, width=190, height=28, corner_radius=8,
+                      font=font(12, True), fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                      text_color=ACCENT_TEXT).grid(row=0, column=2, padx=6, pady=6)
+        link_button(self.driver_bar, "✕", lambda: self.driver_bar.grid_remove()).grid(row=0, column=3, padx=(0, 12))
+        self.driver_bar.grid_remove()
+
         # полоса устройства (видна всегда)
         strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=44, border_width=0)
-        strip.grid(row=2, column=0, sticky="ew")
+        strip.grid(row=3, column=0, sticky="ew")
         strip.grid_propagate(False)
         self.dot = ctk.CTkLabel(strip, text="●", font=font(14), text_color=MUTED)
         self.dot.pack(side="left", padx=(20, 8))
@@ -3703,7 +3722,7 @@ class App(ctk.CTk):
 
         # контент
         content = ctk.CTkFrame(self, fg_color="transparent")
-        content.grid(row=3, column=0, sticky="nsew", padx=20, pady=16)
+        content.grid(row=4, column=0, sticky="nsew", padx=20, pady=16)
         content.grid_columnconfigure(0, weight=1)
         content.grid_rowconfigure(0, weight=1)
         self.device_page = DevicePage(content, self)
@@ -3965,11 +3984,31 @@ class App(ctk.CTk):
             if d.battery_level is not None:
                 parts.append(tr(f"заряд {d.battery_level}%", f"battery {d.battery_level}%"))
             self.strip_text.configure(text="   ·   ".join(parts))
+            self.driver_bar.grid_remove()  # телефон виден — драйвер точно на месте
         else:
             self.dot.configure(text_color=MUTED)
             self.strip_text.configure(text=tr("Устройство не подключено", "No device connected"))
+            self._check_driver()
         self.device_page.update_device(d)
         self.fw_page.on_device()
+
+    def _check_driver(self) -> None:
+        """На Windows проверить службу Apple и показать баннер, если драйвера нет."""
+        from iflasher import drivers
+        if not drivers.is_windows():
+            return
+
+        def done(status: str) -> None:
+            if status == "missing":
+                self.driver_bar.grid()
+            else:
+                self.driver_bar.grid_remove()
+
+        self.bg.run(drivers.driver_status, done, lambda _e: None)
+
+    def _install_driver(self) -> None:
+        from iflasher import drivers
+        drivers.open_store()
 
     def on_close(self) -> None:
         if self.fw_page.busy and not messagebox.askyesno(
