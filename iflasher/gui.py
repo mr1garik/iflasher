@@ -415,15 +415,17 @@ class Icon(ctk.CTkCanvas):
             L(S / 2, p, S / 2, S - p)
             L(p, S / 2, S - p, S / 2)
         elif n == "gear":
-            # «Регуляторы»: две горизонтальные рейки со сплошными ползунками-ручками.
-            kw, kh = S * 0.15, S * 0.26
-            for ry, kx in ((0.36, 0.66), (0.64, 0.38)):
-                y = S * ry
-                L(S * 0.16, y, S * 0.84, y)
-                xx = S * kx
-                RR(xx - kw / 2, y - kh / 2, xx + kw / 2, y + kh / 2, S * 0.05)
-                c.create_rectangle(xx - kw / 2 + w / 2, y - kh / 2 + w / 2,
-                                   xx + kw / 2 - w / 2, y + kh / 2 - w / 2, fill=col, outline="")
+            # Шестерёнка: 6 зубцов + кольцо + залитый центр.
+            cx = cy = S / 2
+            R, r = S * 0.26, S * 0.12
+            tw = max(2, int(round(S * 0.16)))
+            for k in range(6):
+                a = math.pi * 2 * k / 6
+                c.create_line(cx + math.cos(a) * R, cy + math.sin(a) * R,
+                              cx + math.cos(a) * (R + S * 0.14), cy + math.sin(a) * (R + S * 0.14),
+                              fill=col, width=tw, capstyle="butt")
+            c.create_oval(cx - R, cy - R, cx + R, cy + R, outline=col, width=w, fill=bg)
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=col, outline="")
 
 
 def _rr_pts(x1, y1, x2, y2, r):
