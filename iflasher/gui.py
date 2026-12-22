@@ -89,7 +89,7 @@ SIDEBAR = ("#EFEAE3", "#221D19")
 CARD = ("#FFFFFF", "#26211D")
 BORDER = ("#ECE6DE", "#352E28")
 TEXT = ("#211C18", "#F3EEE9")
-MUTED = ("#8C8178", "#A69B90")            # вторичный текст, контраст ≥4.5:1 на светлом фоне
+MUTED = ("#5F574F", "#A69B90")            # вторичный текст, контрастнее для читаемости
 ACCENT = ("#E06231", "#F4784A")           # тёплый оранжевый — акцент
 ACCENT_HOVER = ("#B84F22", "#F98A5E")
 ACCENT_TEXT = ("#FFFFFF", "#FFFFFF")
@@ -279,26 +279,35 @@ def loading_row(parent, text: str, *, bg=CARD):
     return fr
 
 
-def _load_bundled_fonts() -> bool:
-    """Подгружает вшитый Inter (читаемый, с кириллицей). Работает на Windows и Linux;
-    на macOS CustomTkinter не умеет грузить шрифт из файла — вернёт False."""
+def _load_bundled_fonts() -> set[str]:
+    """Подгружает вшитые шрифты (читаемые, с кириллицей). Работает на Windows и Linux;
+    на macOS CustomTkinter не умеет грузить шрифт из файла. Возвращает набор семейств,
+    которые удалось загрузить («DejaVu Sans», «Inter»)."""
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
     fdir = base / "iflasher" / "assets" / "fonts"
-    ok = False
-    for name in ("Inter-Regular.otf", "Inter-Medium.otf", "Inter-Bold.otf"):
-        p = fdir / name
-        if p.exists():
-            try:
-                if ctk.FontManager.load_font(str(p)):
-                    ok = True
-            except Exception:
-                pass
-    return ok
+    loaded: set[str] = set()
+    families = {
+        "DejaVu Sans": ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+        "Inter": ("Inter-Regular.otf", "Inter-Medium.otf", "Inter-Bold.otf"),
+    }
+    for fam, files in families.items():
+        for name in files:
+            p = fdir / name
+            if p.exists():
+                try:
+                    if ctk.FontManager.load_font(str(p)):
+                        loaded.add(fam)
+                except Exception:
+                    pass
+    return loaded
 
 
 def _ui_font_family() -> str:
-    """Шрифт интерфейса: вшитый Inter там, где его можно загрузить, иначе системный."""
-    if _load_bundled_fonts():
+    """Шрифт интерфейса: крупный читаемый DejaVu Sans, иначе Inter, иначе системный."""
+    loaded = _load_bundled_fonts()
+    if "DejaVu Sans" in loaded:
+        return "DejaVu Sans"
+    if "Inter" in loaded:
         return "Inter"
     if sys.platform.startswith("win"):
         return "Segoe UI"
@@ -320,7 +329,8 @@ MONO_FONT = _mono_family()
 
 
 def font(size: int = 13, bold: bool = False) -> ctk.CTkFont:
-    return ctk.CTkFont(family=UI_FONT, size=size, weight="bold" if bold else "normal")
+    # +1px к базовым размерам — крупнее и читаемее
+    return ctk.CTkFont(family=UI_FONT, size=size + 1, weight="bold" if bold else "normal")
 
 
 def mono(size: int = 12) -> ctk.CTkFont:
@@ -1234,7 +1244,8 @@ class FirmwarePage(ctk.CTkFrame):
         ctk.CTkLabel(add, text=tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
                                   "Choose your own .ipsw file on the computer, or download the latest iOS "
                                   "for the phone."),
-                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="nw", pady=(2, 16))
+                     font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=300).grid(
+            row=1, column=1, sticky="nw", pady=(2, 16))
         actions = ctk.CTkFrame(add, fg_color="transparent")
         actions.grid(row=0, column=2, rowspan=2, padx=16)
         primary_button(actions, tr("Выбрать файл .ipsw", "Choose .ipsw file"), self.open_file, width=180).pack(

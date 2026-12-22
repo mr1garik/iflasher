@@ -1,0 +1,8 @@
+Шрифт DejaVu Sans — свободный (DejaVu Fonts License, на основе Bitstream Vera).
+The DejaVu fonts are free (DejaVu Fonts License, based on the Bitstream Vera license).
+
+Разрешены использование, копирование, изменение и распространение, в т.ч. в составе
+программ, при сохранении этого уведомления. Полный текст лицензии:
+https://dejavu-fonts.github.io/License.html
+
+Вшитые файлы: DejaVuSans.ttf, DejaVuSans-Bold.ttf.
