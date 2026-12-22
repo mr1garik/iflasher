@@ -1366,56 +1366,161 @@ def _model_choices() -> list[tuple[str, str]]:
 
 
 class ModelMultiPicker(ctk.CTkToplevel):
-    """Отметить сразу несколько моделей и добавить для каждой последнюю подписанную iOS."""
+    """Плитки моделей: нажми, чтобы выбрать; для каждой возьмём актуальную подписанную iOS."""
+
+    COLS = 3
 
     def __init__(self, master: "DownloadCenter", choices: list, on_add) -> None:
         super().__init__(master)
+        self.dc = master
         self.on_add = on_add
         self.title(tr("Несколько моделей", "Several models"))
-        self.geometry("420x560")
-        self.minsize(360, 420)
+        self.geometry("720x620")
+        self.minsize(520, 460)
         self.configure(fg_color=BG)
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        ctk.CTkLabel(self, text=tr("Несколько моделей", "Several models"), font=font(18, True),
-                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=20, pady=(18, 2))
-        ctk.CTkLabel(self, text=tr(
-                         "Отметьте модели — для каждой добавим последнюю подписанную iOS в список загрузки. "
-                         "Потом нажмите «Скачать выбранные».",
-                         "Tick the models — for each we'll add the latest signed iOS to the download list. "
-                         "Then press “Download selected”."),
-                     font=font(11), text_color=MUTED, anchor="w", justify="left",
-                     wraplength=370).grid(row=1, column=0, sticky="w", padx=20, pady=(0, 8))
+        # шапка
+        ctk.CTkLabel(self, text=tr("Выберите модели", "Choose models"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=24, pady=(20, 2))
+        hb = ctk.CTkFrame(self, fg_color="transparent")
+        hb.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 10))
+        hb.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(hb, text=tr("Нажмите на модели — для каждой возьмём актуальную подписанную iOS.",
+                                 "Tap models — for each we'll take the latest signed iOS."),
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=0, column=0, sticky="w")
+        link_button(hb, tr("Отметить все", "Select all"), lambda: self._all(True)).grid(row=0, column=1)
+        link_button(hb, tr("Снять", "Clear"), lambda: self._all(False)).grid(row=0, column=2, padx=(6, 0))
 
-        lst = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        lst.grid(row=2, column=0, sticky="nsew", padx=16)
-        lst.grid_columnconfigure(0, weight=1)
-        self.vars: dict[str, ctk.BooleanVar] = {}
-        for r, (label, ident) in enumerate(choices):
-            if ident in self.vars:   # одна модель может иметь несколько идентификаторов — берём первую строку
+        # сетка плиток
+        grid = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        grid.grid(row=2, column=0, sticky="nsew", padx=18)
+        for c in range(self.COLS):
+            grid.grid_columnconfigure(c, weight=1, uniform="tile")
+
+        self.selected: set[str] = set()
+        self.tiles: dict[str, dict] = {}     # ident -> {frame, mark, badge, size, sz}
+        self._order: list[str] = []
+        for label, ident in choices:
+            if ident in self.tiles:          # у модели может быть несколько идентификаторов — берём первый
                 continue
-            v = ctk.BooleanVar(value=False)
-            self.vars[ident] = v
-            ctk.CTkCheckBox(lst, text=label, variable=v, font=font(12), checkbox_width=18, checkbox_height=18,
-                            corner_radius=4, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
-                            border_color=BORDER, text_color=TEXT).grid(row=r, column=0, sticky="w", pady=2)
+            self._make_tile(grid, len(self._order), label, ident)
+            self._order.append(ident)
 
+        # низ: сводка + кнопка
         foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.grid(row=3, column=0, sticky="ew", padx=20, pady=14)
-        foot.grid_columnconfigure(2, weight=1)
-        link_button(foot, tr("Отметить все", "Select all"), lambda: self._all(True)).grid(row=0, column=0, sticky="w")
-        link_button(foot, tr("Снять", "Clear"), lambda: self._all(False)).grid(row=0, column=1, sticky="w", padx=(10, 0))
-        primary_button(foot, tr("Добавить в список", "Add to list"), self._confirm,
-                       width=180).grid(row=0, column=3, sticky="e")
+        foot.grid(row=3, column=0, sticky="ew", padx=24, pady=16)
+        foot.grid_columnconfigure(0, weight=1)
+        self.sel_lbl = ctk.CTkLabel(foot, text="", font=font(13, True), text_color=TEXT, anchor="w")
+        self.sel_lbl.grid(row=0, column=0, sticky="w")
+        self.add_btn = primary_button(foot, tr("Добавить в список", "Add to list"), self._confirm, width=200)
+        self.add_btn.grid(row=0, column=1)
+
+        self._update_summary()
         self.after(50, self.grab_set)
+        self.after(150, self._load_versions)
+
+    def _make_tile(self, parent, i: int, label: str, ident: str) -> None:
+        r, c = divmod(i, self.COLS)
+        fr = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
+        fr.grid(row=r, column=c, sticky="ew", padx=6, pady=6)
+        fr.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(fr, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 2))
+        top.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(top, text=label, font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=0, sticky="w")
+        mark = ctk.CTkLabel(top, text="○", font=font(14, True), text_color=MUTED)
+        mark.grid(row=0, column=1, sticky="e")
+        bot = ctk.CTkFrame(fr, fg_color="transparent")
+        bot.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 12))
+        bot.grid_columnconfigure(0, weight=1)
+        badge = ctk.CTkLabel(bot, text=tr("ищем…", "loading…"), font=font(11, True), text_color=ACCENT,
+                             fg_color=ACCENT_SOFT, corner_radius=6)
+        badge.grid(row=0, column=0, sticky="w", ipadx=8, ipady=2)
+        size = ctk.CTkLabel(bot, text="", font=font(12), text_color=MUTED)
+        size.grid(row=0, column=1, sticky="e")
+        self.tiles[ident] = {"frame": fr, "mark": mark, "badge": badge, "size": size, "sz": 0}
+        for w in (fr, top, bot, mark, badge, size, *top.winfo_children(), *bot.winfo_children()):
+            w.bind("<Button-1>", lambda _e, idn=ident: self._toggle(idn))
+
+    def _toggle(self, ident: str) -> None:
+        if ident in self.selected:
+            self.selected.discard(ident)
+        else:
+            self.selected.add(ident)
+        self._paint(ident)
+        self._update_summary()
+
+    def _paint(self, ident: str) -> None:
+        t = self.tiles.get(ident)
+        if not t:
+            return
+        on = ident in self.selected
+        try:
+            t["frame"].configure(fg_color=ACCENT_SOFT if on else CARD,
+                                 border_width=2 if on else 1, border_color=ACCENT if on else BORDER)
+            t["mark"].configure(text="✓" if on else "○", text_color=ACCENT if on else MUTED)
+        except tk.TclError:
+            pass
 
     def _all(self, value: bool) -> None:
-        for v in self.vars.values():
-            v.set(value)
+        self.selected = set(self._order) if value else set()
+        for ident in self._order:
+            self._paint(ident)
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        n = len(self.selected)
+        total = sum(self.tiles[i]["sz"] for i in self.selected if i in self.tiles)
+        if n:
+            size = f" · ~{human_size(total)}" if total else ""
+            self.sel_lbl.configure(text=tr(f"Выбрано моделей: {n}{size}", f"Selected: {n}{size}"))
+        else:
+            self.sel_lbl.configure(text=tr("Ничего не выбрано", "Nothing selected"))
+        self.add_btn.configure(state="disabled" if not n else "normal")
+
+    def _load_versions(self) -> None:
+        """Фоном подтягиваем актуальную подписанную iOS и размер для каждой плитки."""
+        idents = list(self._order)
+
+        def work():
+            for ident in idents:
+                if not self.winfo_exists():
+                    return None
+                items = self.dc._catalog.get(ident)
+                if items is None:
+                    try:
+                        items = fetch_firmwares(ident)
+                    except Exception:  # noqa: BLE001
+                        items = []
+                    self.dc._catalog[ident] = items
+                self.dc.bg.ui(self._fill_tile, ident, latest_signed(items))
+            return None
+
+        self.dc.bg.run(work, lambda _r: None, lambda _e: None)
+
+    def _fill_tile(self, ident: str, fw) -> None:
+        t = self.tiles.get(ident)
+        if not t:
+            return
+        try:
+            if fw is not None:
+                t["sz"] = fw.size
+                t["badge"].configure(text=f"iOS {fw.version}")
+                t["size"].configure(text=human_size(fw.size))
+            else:
+                t["badge"].configure(text=tr("нет подписи", "no signature"),
+                                     text_color=BADGE["warn"][1], fg_color=BADGE["warn"][0])
+                t["size"].configure(text="")
+        except tk.TclError:
+            return
+        if ident in self.selected:
+            self._update_summary()
 
     def _confirm(self) -> None:
-        idents = [i for i, v in self.vars.items() if v.get()]
+        idents = list(self.selected)
         if not idents:
             messagebox.showinfo(tr("Несколько моделей", "Several models"),
                                 tr("Отметьте хотя бы одну модель.", "Tick at least one model."))
