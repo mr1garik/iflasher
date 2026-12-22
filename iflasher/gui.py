@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 from iflasher import __version__
+from iflasher import icons as _icons
 from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD, Level, PairingState,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
@@ -331,7 +332,7 @@ def mono(size: int = 12) -> ctk.CTkFont:
 _ICON_TONES = {"text": TEXT, "muted": MUTED, "accent": ACCENT, "on_accent": ACCENT_TEXT}
 
 
-class Icon(ctk.CTkCanvas):
+class _IconCanvas(ctk.CTkCanvas):
     """Линейная иконка, нарисованная примитивами Tk. bg подгоняется под фон родителя."""
 
     def __init__(self, master, name: str, size: int = 18, tone: str = "text", bg=CARD) -> None:
@@ -414,6 +415,41 @@ class Icon(ctk.CTkCanvas):
         elif n == "plus":
             L(S / 2, p, S / 2, S - p)
             L(p, S / 2, S - p, S / 2)
+        elif n == "chip":
+            # Процессор (iOS): квадрат с ножками и ядром по центру.
+            RR(S * 0.30, S * 0.30, S * 0.70, S * 0.70, S * 0.06)
+            c.create_rectangle(S * 0.43, S * 0.43, S * 0.57, S * 0.57, fill=col, outline="")
+            for t in (0.40, 0.50, 0.60):
+                L(S * t, S * 0.18, S * t, S * 0.30)        # верх
+                L(S * t, S * 0.70, S * t, S * 0.82)        # низ
+                L(S * 0.18, S * t, S * 0.30, S * t)        # слева
+                L(S * 0.70, S * t, S * 0.82, S * t)        # справа
+        elif n == "disk":
+            # Накопитель: прямоугольник с двумя линиями и индикатором.
+            RR(S * 0.20, S * 0.30, S * 0.80, S * 0.70, S * 0.08)
+            L(S * 0.30, S * 0.45, S * 0.70, S * 0.45)
+            L(S * 0.30, S * 0.57, S * 0.60, S * 0.57)
+            c.create_oval(S * 0.64, S * 0.53, S * 0.72, S * 0.61, fill=col, outline="")
+        elif n == "check":
+            O(p, p, S - p, S - p)
+            L(S * 0.33, S * 0.52, S * 0.45, S * 0.64, S * 0.68, S * 0.38)
+        elif n == "health":
+            # Здоровье: крест в скруглённом квадрате.
+            RR(S * 0.26, S * 0.26, S * 0.74, S * 0.74, S * 0.10)
+            c.create_rectangle(S * 0.46, S * 0.36, S * 0.54, S * 0.64, fill=col, outline="")
+            c.create_rectangle(S * 0.36, S * 0.46, S * 0.64, S * 0.54, fill=col, outline="")
+        elif n == "thermo":
+            # Термометр: трубка + колба + столбик.
+            RR(S * 0.43, S * 0.16, S * 0.57, S * 0.58, S * 0.07)
+            c.create_oval(S * 0.37, S * 0.54, S * 0.63, S * 0.80, outline=col, width=w, fill=bg)
+            c.create_oval(S * 0.42, S * 0.59, S * 0.58, S * 0.75, fill=col, outline="")
+            c.create_rectangle(S * 0.47, S * 0.34, S * 0.53, S * 0.66, fill=col, outline="")
+        elif n == "lock":
+            # Замок (привязка): дужка + корпус + скважина.
+            c.create_arc(S * 0.34, S * 0.24, S * 0.66, S * 0.56, start=0, extent=180,
+                         outline=col, width=w, style="arc")
+            RR(S * 0.28, S * 0.46, S * 0.72, S * 0.80, S * 0.08)
+            c.create_oval(S * 0.46, S * 0.57, S * 0.54, S * 0.65, fill=col, outline="")
         elif n == "gear":
             # Шестерёнка: 6 зубцов + кольцо + залитый центр.
             cx = cy = S / 2
@@ -431,6 +467,46 @@ class Icon(ctk.CTkCanvas):
 def _rr_pts(x1, y1, x2, y2, r):
     return [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
             x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
+
+
+class _IconLabel(ctk.CTkLabel):
+    """Сглаженная иконка-картинка (Pillow + CTkImage) — чёткая на любом экране."""
+
+    def __init__(self, master, name: str, size: int = 18, tone: str = "text", bg=CARD) -> None:
+        self._bg = bg
+        self.name, self.size, self.tone = name, size, tone
+        super().__init__(master, text="", width=size, height=size, fg_color=self._resolved_bg())
+        self._render()
+
+    def _resolved_bg(self):
+        i = 0 if ctk.get_appearance_mode() == "Light" else 1
+        return self._bg[i] if isinstance(self._bg, (list, tuple)) else self._bg
+
+    def _render(self) -> None:
+        light, dark = _ICON_TONES[self.tone]
+        img_l = _icons.render(self.name, self.size, light)
+        img_d = _icons.render(self.name, self.size, dark)
+        if img_l is None or img_d is None:
+            return
+        self._img = ctk.CTkImage(light_image=img_l, dark_image=img_d, size=(self.size, self.size))
+        self.configure(image=self._img, fg_color=self._resolved_bg())
+
+    def set_tone(self, tone: str) -> None:
+        self.tone = tone
+        self._render()
+
+    def set_bg(self, bg) -> None:
+        self._bg = bg
+        self.configure(fg_color=self._resolved_bg())
+
+    def draw(self) -> None:
+        # вызывается при смене темы: обновить фон (картинка light/dark меняется сама)
+        if self.winfo_exists():
+            self.configure(fg_color=self._resolved_bg())
+
+
+# Чёткие PNG-иконки, если доступен Pillow; иначе — рисование на Canvas.
+Icon = _IconLabel if _icons.HAVE_PIL else _IconCanvas
 
 
 def load_config() -> dict[str, Any]:
@@ -567,13 +643,22 @@ class StatusDot(ctk.CTkLabel):
 class StatTile(ctk.CTkFrame):
     """Плитка-показатель: мелкая подпись сверху, крупное значение снизу."""
 
-    def __init__(self, master, label: str = "", value: str = "—") -> None:
+    def __init__(self, master, label: str = "", value: str = "—", icon: Optional[str] = None) -> None:
         super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
-        self.grid_columnconfigure(0, weight=1)
+        self.grid_columnconfigure(1, weight=1)
+        tcol = 1
+        if icon:
+            box = ctk.CTkFrame(self, width=30, height=30, corner_radius=9, fg_color=ACCENT_SOFT)
+            box.grid(row=0, column=0, rowspan=2, padx=(12, 9), pady=12)
+            box.grid_propagate(False)
+            Icon(box, icon, 17, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
+        else:
+            tcol = 0
+            self.grid_columnconfigure(0, weight=1)
         self.lbl = ctk.CTkLabel(self, text=label, font=font(11), text_color=MUTED, anchor="w")
-        self.lbl.grid(row=0, column=0, sticky="w", padx=14, pady=(12, 0))
+        self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 12), pady=(12, 0))
         self.val = ctk.CTkLabel(self, text=value, font=font(19, True), text_color=TEXT, anchor="w")
-        self.val.grid(row=1, column=0, sticky="w", padx=14, pady=(1, 13))
+        self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 12), pady=(1, 13))
 
     def set(self, label: str, value: str, kind: Optional[str] = None) -> None:
         self.lbl.configure(text=label)
@@ -978,13 +1063,13 @@ class DevicePage(ctk.CTkFrame):
         self.tiles = ctk.CTkFrame(right, fg_color="transparent")
         self.tiles.grid(row=0, column=0, sticky="new", pady=(0, 12))
         self.tiles.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="t")
-        self.tile_ios = StatTile(self.tiles, "iOS")
+        self.tile_ios = StatTile(self.tiles, "iOS", icon="chip")
         self.tile_ios.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.tile_disk = StatTile(self.tiles, tr("Память", "Storage"))
+        self.tile_disk = StatTile(self.tiles, tr("Память", "Storage"), icon="disk")
         self.tile_disk.grid(row=0, column=1, sticky="ew", padx=6)
-        self.tile_batt = StatTile(self.tiles, tr("Заряд", "Battery"))
+        self.tile_batt = StatTile(self.tiles, tr("Заряд", "Battery"), icon="battery")
         self.tile_batt.grid(row=0, column=2, sticky="ew", padx=6)
-        self.tile_mode = StatTile(self.tiles, tr("Режим", "Mode"))
+        self.tile_mode = StatTile(self.tiles, tr("Режим", "Mode"), icon="check")
         self.tile_mode.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
         self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
@@ -2465,13 +2550,13 @@ class BatteryPage(ctk.CTkFrame):
         self.tiles = ctk.CTkFrame(self, fg_color="transparent")
         self.tiles.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         self.tiles.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="bt")
-        self.tile_health = StatTile(self.tiles, tr("Здоровье", "Health"))
+        self.tile_health = StatTile(self.tiles, tr("Здоровье", "Health"), icon="health")
         self.tile_health.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        self.tile_cycles = StatTile(self.tiles, tr("Циклы", "Cycles"))
+        self.tile_cycles = StatTile(self.tiles, tr("Циклы", "Cycles"), icon="refresh")
         self.tile_cycles.grid(row=0, column=1, sticky="ew", padx=6)
-        self.tile_temp = StatTile(self.tiles, tr("Температура", "Temperature"))
+        self.tile_temp = StatTile(self.tiles, tr("Температура", "Temperature"), icon="thermo")
         self.tile_temp.grid(row=0, column=2, sticky="ew", padx=6)
-        self.tile_pair = StatTile(self.tiles, tr("Привязка", "Pairing"))
+        self.tile_pair = StatTile(self.tiles, tr("Привязка", "Pairing"), icon="lock")
         self.tile_pair.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
         self.table = KVTable(self, tr("Показатели", "Readings"))

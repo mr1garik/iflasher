@@ -63,7 +63,7 @@ jobs:
           pyinstaller --noconfirm --windowed --name iFlasher `
             --icon iflasher/assets/icon.ico `
             --paths . --collect-submodules iflasher `
-            --collect-all customtkinter --collect-all pymobiledevice3 `
+            --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL `
             --add-data "bin/windows;bin/windows" `
             --add-data "iflasher/assets;iflasher/assets" packaging/launch.py
       - name: Установщик
@@ -96,7 +96,7 @@ jobs:
             --osx-bundle-identifier io.github.iflasher \
             --icon iflasher/assets/icon.icns \
             --paths . --collect-submodules iflasher \
-            --collect-all customtkinter --collect-all pymobiledevice3 \
+            --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL \
             --add-data "bin/macos:bin/macos" \
             --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
       - name: Образ .dmg
