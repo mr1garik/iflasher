@@ -18,6 +18,8 @@ SERVICE_HEALTH_THRESHOLD = 80
 CYCLE_LIMIT_LEGACY = 500
 CYCLE_LIMIT_MODERN = 1000
 HOT_TEMPERATURE_C = 40.0
+# Расхождение между «iOS %» и расчётом по ёмкостям, после которого стоит откалибровать.
+HEALTH_MISMATCH_THRESHOLD = 5.0
 
 
 class Level(str, Enum):
@@ -47,6 +49,8 @@ class BatteryReport:
     full_charge_capacity: Optional[int] = None  # мА·ч (фактическая ёмкость)
     health_percent: Optional[float] = None
     health_source: Optional[str] = None  # откуда взято значение здоровья
+    health_ios: Optional[float] = None       # процент, который показывает сам iOS
+    health_computed: Optional[float] = None  # расчёт: фактическая / заводская ёмкость
     level_percent: Optional[int] = None
     temperature_c: Optional[float] = None
     voltage_mv: Optional[int] = None
@@ -134,13 +138,18 @@ def parse_battery(ioreg: dict[str, Any], device_values: Optional[dict[str, Any]]
     report.is_charging = _as_bool(ioreg.get("IsCharging"))
     report.external_connected = _as_bool(ioreg.get("ExternalConnected"))
 
-    # Новые iOS сами считают процент, который показывают в Настройках.
+    # Считаем здоровье двумя способами: то, что отдаёт iOS, и расчёт по ёмкостям.
     reported = _as_int(_lookup(ioreg, "MaximumCapacityPercent"))
     if reported is not None:
-        report.health_percent = float(reported)
+        report.health_ios = float(reported)
+    if report.design_capacity and report.full_charge_capacity:
+        report.health_computed = round(report.full_charge_capacity / report.design_capacity * 100, 1)
+
+    if report.health_ios is not None:
+        report.health_percent = report.health_ios
         report.health_source = "iOS (MaximumCapacityPercent)"
-    elif report.design_capacity and report.full_charge_capacity:
-        report.health_percent = round(report.full_charge_capacity / report.design_capacity * 100, 1)
+    elif report.health_computed is not None:
+        report.health_percent = report.health_computed
         report.health_source = tr("расчёт: фактическая / заводская ёмкость",
                                    "computed: full-charge / design capacity")
 
@@ -195,6 +204,22 @@ def diagnose(r: BatteryReport) -> list[Finding]:
                "The device returned neither a percentage nor design and full-charge capacity."),
         ))
 
+    # Расхождение между тем, что показывает iOS, и расчётом по ёмкостям — повод откалибровать.
+    if r.health_ios is not None and r.health_computed is not None:
+        diff = abs(r.health_ios - r.health_computed)
+        if diff > HEALTH_MISMATCH_THRESHOLD:
+            findings.append(Finding(
+                Level.WARNING,
+                tr(f"Здоровье стоит откалибровать (расхождение {diff:.0f}%)",
+                   f"Battery health needs calibration (off by {diff:.0f}%)"),
+                tr(f"iOS показывает {r.health_ios:.0f}%, а расчёт по ёмкостям даёт {r.health_computed:.0f}%. "
+                   "Такое бывает, когда контроллер «забыл» реальную ёмкость. Проведите калибровку "
+                   "(полный заряд → разряд в ноль → заряд) и проверьте снова — число станет верным.",
+                   f"iOS reports {r.health_ios:.0f}%, but the capacity-based estimate is {r.health_computed:.0f}%. "
+                   "This happens when the controller has lost track of the real capacity. Run a calibration "
+                   "(full charge → drain to zero → charge) and check again — the figure will become accurate."),
+            ))
+
     limit = cycle_limit(r.product_type)
     if r.cycle_count is not None:
         if r.cycle_count == 0 and r.health_percent is not None and r.health_percent < 95:
@@ -242,6 +267,111 @@ def pairing_state(r: "BatteryReport") -> PairingState:
     if r.health_percent is not None:
         return PairingState.PAIRED
     return PairingState.UNCERTAIN
+
+
+# Сколько циклов допустимо у «новой» АКБ: несколько штук бывает после заводского теста.
+NEW_BATTERY_CYCLE_OK = 5
+
+
+def _is_blank_serial(serial: Optional[str]) -> bool:
+    return serial is None or set(serial) <= {"0", "F", "f"}
+
+
+def compare_replacement(before: Optional["BatteryReport"], after: "BatteryReport") -> list[Finding]:
+    """Проверяет, что после замены действительно стоит новая исправная батарея.
+
+    Ничего не пишет в телефон — только сравнивает два чтения («было» → «стало»).
+    Намеренно НЕ сбрасывает счётчик циклов: это делается программатором и только
+    при переносе данных ОРИГИНАЛЬНОЙ батареи; обнуление циклов б/у АКБ — обман.
+    """
+    out: list[Finding] = []
+
+    # Сводка «было → стало».
+    if before is not None:
+        def _n(v, s=""):
+            return "—" if v is None else f"{v}{s}"
+        out.append(Finding(
+            Level.INFO, tr("Было → стало", "Before → after"),
+            tr(f"Циклы: {_n(before.cycle_count)} → {_n(after.cycle_count)}   ·   "
+               f"Здоровье: {_n(before.health_percent, '%')} → {_n(after.health_percent, '%')}   ·   "
+               f"Ёмкость: {_n(before.full_charge_capacity, ' мА·ч')} → {_n(after.full_charge_capacity, ' мА·ч')}",
+               f"Cycles: {_n(before.cycle_count)} → {_n(after.cycle_count)}   ·   "
+               f"Health: {_n(before.health_percent, '%')} → {_n(after.health_percent, '%')}   ·   "
+               f"Capacity: {_n(before.full_charge_capacity, ' mAh')} → {_n(after.full_charge_capacity, ' mAh')}"),
+        ))
+        # Тот же серийник — батарею, скорее всего, не меняли.
+        if (before.battery_serial and after.battery_serial
+                and before.battery_serial == after.battery_serial
+                and not _is_blank_serial(after.battery_serial)):
+            out.append(Finding(
+                Level.PROBLEM, tr("Серийный номер не изменился", "Serial number is unchanged"),
+                tr("У новой батареи тот же серийный номер, что и у старой. Возможно, батарею "
+                   "не меняли, либо на новую АКБ программатором перенесли данные старой.",
+                   "The new battery has the same serial number as the old one. Either the battery "
+                   "was not replaced, or the old battery's data was copied onto it with a programmer."),
+            ))
+
+    cyc = after.cycle_count
+    hp = after.health_percent
+    state = pairing_state(after)
+
+    # Главный вердикт по новой батарее.
+    if _is_blank_serial(after.battery_serial) or state == PairingState.UNKNOWN_PART:
+        out.append(Finding(
+            Level.WARNING, tr("Новая АКБ не привязана («Неизвестная деталь»)",
+                              "New battery not paired (\u00abUnknown Part\u00bb)"),
+            tr("Контроллер новой батареи не отдаёт серийный номер — так бывает с неоригинальной "
+               "АКБ или непрошитым контроллером. iOS покажет «Неизвестная деталь» и скроет процент "
+               "здоровья. Убрать сообщение можно только оригинальной деталью (Ассистент ремонта) "
+               "или программатором — по USB это не делается.",
+               "The new battery's controller returns no serial number — typical of a non-genuine "
+               "battery or an unprogrammed controller. iOS will show \u00abUnknown Part\u00bb and hide the "
+               "health percentage. The notice clears only with a genuine part (Repair Assistant) or a "
+               "programmer — not over USB."),
+        ))
+    elif hp is not None and hp > 105:
+        out.append(Finding(
+            Level.WARNING, tr(f"Подозрительное здоровье новой АКБ: {hp:.0f}%",
+                              f"Suspicious health on new battery: {hp:.0f}%"),
+            tr("Значение заметно выше 100% — в контроллер прописана завышенная или чужая заводская "
+               "ёмкость. Для настоящей новой батареи так быть не должно.",
+               "The value is well above 100% — an inflated or foreign design capacity is written to the "
+               "controller. A genuinely new battery should not read like this."),
+        ))
+    elif cyc is not None and cyc == 0 and hp is not None and hp < 95:
+        out.append(Finding(
+            Level.WARNING, tr("0 циклов, но здоровье уже не 100%", "0 cycles, but health is already below 100%"),
+            tr("Счётчик показывает 0 циклов при заметном износе — похоже, циклы сброшены программатором, "
+               "а сама АКБ б/у. Настоящая новая батарея так себя не ведёт.",
+               "The counter shows 0 cycles despite noticeable wear — the cycles were likely reset with a "
+               "programmer while the cell itself is used. A genuinely new battery does not behave like this."),
+        ))
+    elif cyc is not None and cyc > NEW_BATTERY_CYCLE_OK:
+        out.append(Finding(
+            Level.WARNING, tr(f"У «новой» АКБ уже {cyc} циклов", f"The \u00abnew\u00bb battery already has {cyc} cycles"),
+            tr("Для только что распакованной батареи это многовато. Возможно, АКБ не новая "
+               "или была в работе. У настоящей новой обычно 0–5 циклов.",
+               "That is a lot for a freshly unpacked battery. It may not be new, or it has already been "
+               "used. A genuinely new battery usually reads 0–5 cycles."),
+        ))
+    elif cyc is not None and cyc <= NEW_BATTERY_CYCLE_OK and (hp is None or hp >= 90):
+        out.append(Finding(
+            Level.OK, tr(f"Похоже на новую батарею: {cyc} циклов" + (f", {hp:.0f}%" if hp is not None else ""),
+                         f"Looks like a new battery: {cyc} cycles" + (f", {hp:.0f}%" if hp is not None else "")),
+            tr("Мало циклов и здоровье близко к 100% — показатели соответствуют новой АКБ. "
+               "Счётчик циклов не трогали: он честно отражает состояние.",
+               "Few cycles and health close to 100% — consistent with a new battery. The cycle counter "
+               "was not touched: it honestly reflects the state."),
+        ))
+    else:
+        out.append(Finding(
+            Level.INFO, tr("Проверьте показатели новой АКБ", "Check the new battery's readings"),
+            tr("Не хватает данных для однозначного вывода. Сверьте циклы, здоровье и серийный номер "
+               "выше.",
+               "Not enough data for a firm verdict. Compare cycles, health and serial number above."),
+        ))
+
+    return out
 
 
 # Поля чипа контроллера (BMS), которые имеет смысл сохранить ПЕРЕД заменой,
@@ -386,3 +516,56 @@ def repair_guide() -> str:
 
 def replacement_guide() -> str:
     return tr(_REPLACEMENT_GUIDE_RU, _REPLACEMENT_GUIDE_EN)
+
+
+_CALIBRATION_GUIDE_RU = """\
+Калибровка здоровья аккумулятора
+
+Процент здоровья считает контроллер самой батареи. Иногда он «забывает» реальную ёмкость,
+и число в Настройках показывается неверно (часто расходится с расчётом по ёмкостям).
+Исправляется это НЕ перезаписью числа, а калибровкой — телефон сам заново измеряет ёмкость
+за один полный цикл. По USB «нарисовать» здоровье нельзя, да и не нужно: цель — верное значение.
+
+Как откалибровать:
+
+1. Зарядите телефон до 100% и оставьте на зарядке ещё 1–2 часа.
+2. Отключите и пользуйтесь, пока он не разрядится и не выключится сам.
+3. Дайте полежать выключенным 2–3 часа.
+4. Зарядите без перерыва до 100%, не отключая до конца.
+5. Перезагрузите телефон и нажмите «Проверить» — здоровье пересчитается по факту.
+
+Важно:
+• Это не «омолаживает» батарею и не меняет её износ — только делает показатель честным.
+• Если после калибровки здоровье ниже 80% — АКБ реально изношена, поможет только замена.
+• Если iOS пишет «Неизвестная деталь» и скрывает процент — сначала решается привязка,
+  калибровка тут не поможет.
+"""
+
+_CALIBRATION_GUIDE_EN = """\
+Battery health calibration
+
+The health percentage is computed by the battery's own controller. Sometimes it loses track of
+the real capacity and the figure in Settings becomes wrong (often disagreeing with the
+capacity-based estimate). The fix is NOT to overwrite the number but to calibrate — the phone
+re-measures its capacity over one full cycle. You cannot (and need not) "paint" health over USB:
+the goal is the correct value.
+
+How to calibrate:
+
+1. Charge the phone to 100% and leave it on the charger for another 1–2 hours.
+2. Unplug and use it until it drains and shuts down on its own.
+3. Leave it off for 2–3 hours.
+4. Charge uninterrupted to 100% without unplugging early.
+5. Reboot the phone and press "Check" — health will be recomputed from the real capacity.
+
+Important:
+• This does not "rejuvenate" the battery or change its wear — it only makes the figure honest.
+• If health is still below 80% after calibration, the battery is genuinely worn — only a
+  replacement helps.
+• If iOS shows "Unknown Part" and hides the percentage, pairing must be resolved first;
+  calibration won't help there.
+"""
+
+
+def calibration_guide() -> str:
+    return tr(_CALIBRATION_GUIDE_RU, _CALIBRATION_GUIDE_EN)

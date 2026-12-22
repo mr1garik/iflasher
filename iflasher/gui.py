@@ -6,10 +6,12 @@
 from __future__ import annotations
 
 import json
+import math
 import queue
 import re
 import sys
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from pathlib import Path
@@ -19,7 +21,8 @@ from typing import Any, Callable, Optional
 import customtkinter as ctk
 
 from iflasher import __version__
-from iflasher.battery import (BatteryReport, Level, PairingState, battery_profile, pairing_state,
+from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD, Level, PairingState,
+                              battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
@@ -76,30 +79,200 @@ OTHER_PROJECTS = [
 ]
 
 
-# ---------- оформление: простой чёрно-белый, (светлая тема, тёмная тема) ----------
-BG = ("#FAFAFA", "#121212")
-SIDEBAR = ("#FFFFFF", "#171717")
-CARD = ("#FFFFFF", "#1C1C1C")
-BORDER = ("#E4E4E7", "#2B2B2B")
-TEXT = ("#111111", "#F2F2F2")
-MUTED = ("#6B6B73", "#9A9AA0")            # вторичный текст, контраст ≥4.5:1 на светлом фоне
-ACCENT = ("#111111", "#F2F2F2")           # чёрный / белый — акцент
-ACCENT_HOVER = ("#000000", "#E2E2E2")
-ACCENT_TEXT = ("#FFFFFF", "#111111")
-ACCENT_SOFT = ("#F0F0F2", "#262626")      # мягкий серый для выделения
-DANGER = ("#C23B3B", "#E06A6A")
-DANGER_SOFT = ("#F6E9E9", "#2C1E1E")
-HOVER = ("#F0F0F2", "#242424")
-STRIPE = ("#FAFAFA", "#1F1F1F")           # фон чётных строк таблицы
+# ---------- оформление: тёплая «бумажная» палитра с оранжевым акцентом (как в iActivator) ----------
+BG = ("#F6F4F1", "#1A1613")
+SIDEBAR = ("#EFEAE3", "#221D19")
+CARD = ("#FFFFFF", "#26211D")
+BORDER = ("#ECE6DE", "#352E28")
+TEXT = ("#211C18", "#F3EEE9")
+MUTED = ("#8C8178", "#A69B90")            # вторичный текст, контраст ≥4.5:1 на светлом фоне
+ACCENT = ("#E06231", "#F4784A")           # тёплый оранжевый — акцент
+ACCENT_HOVER = ("#B84F22", "#F98A5E")
+ACCENT_TEXT = ("#FFFFFF", "#FFFFFF")
+ACCENT_SOFT = ("#F4E9E2", "#452E24")      # мягкий персиковый для выделения
+DANGER = ("#C9372E", "#FF6B5E")
+DANGER_SOFT = ("#F7E4E2", "#2E1D1B")
+HOVER = ("#F3EFE9", "#2E2823")
+STRIPE = ("#EFEAE3", "#221D19")           # фон чётных строк таблицы
 
 BADGE = {
-    "ok": (("#EAF3EC", "#1B2A1F"), ("#3E7A4E", "#8FC79C")),
-    "warn": (("#F5EEE1", "#2A2417"), ("#8A6B2E", "#D8BE8A")),
-    "bad": (("#F6E9E9", "#2C1E1E"), ("#B4504F", "#E29A99")),
-    "info": (("#F0F0F2", "#242424"), ("#767680", "#9A9AA0")),
+    "ok": (("#E7F1EA", "#1E2B22"), ("#1A8F4C", "#30D158")),
+    "warn": (("#F6ECDB", "#2C2416"), ("#B26A00", "#FF9F0A")),
+    "bad": (("#F7E4E2", "#2E1D1B"), ("#C9372E", "#FF6B5E")),
+    "info": (("#EFEAE3", "#2E2823"), ("#8C8178", "#A69B90")),
     "accent": (ACCENT_SOFT, ACCENT),
 }
 LEVEL_BADGE = {Level.OK: "ok", Level.INFO: "info", Level.WARNING: "warn", Level.PROBLEM: "bad"}
+
+
+# ---------- анимация: только осмысленная (статус, загрузка, появление, прогресс) ----------
+def _resolve(color) -> str:
+    """Берёт из пары (светлая, тёмная) цвет под текущую тему."""
+    if isinstance(color, (tuple, list)):
+        return color[1] if ctk.get_appearance_mode() == "Dark" else color[0]
+    return color
+
+
+def _rgb(hex_color: str) -> tuple[int, int, int]:
+    h = _resolve(hex_color).lstrip("#")
+    return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+
+
+def _mix(a, b, t: float) -> str:
+    """Смешивает два цвета (t=0 → a, t=1 → b) и возвращает hex под текущую тему."""
+    ar, ag, ab = _rgb(a)
+    br, bg_, bb = _rgb(b)
+    t = max(0.0, min(1.0, t))
+    return f"#{round(ar + (br - ar) * t):02x}{round(ag + (bg_ - ag) * t):02x}{round(ab + (bb - ab) * t):02x}"
+
+
+def ease_out(t: float) -> float:
+    """Плавное замедление к концу (ease-out cubic) — естественно для появления."""
+    return 1 - (1 - t) ** 3
+
+
+def tween(widget, ms: int, apply, *, done=None, ease=ease_out) -> None:
+    """Прокручивает значение 0→1 за ms миллисекунд, вызывая apply(p) на каждом кадре.
+
+    Прерываемо: достаточно перестать планировать новый кадр (виджет исчез — стоп).
+    ~60 кадров/с, щадяще для слабых ПК.
+    """
+    start = time.perf_counter()
+
+    def frame():
+        try:
+            if not widget.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        p = min(1.0, (time.perf_counter() - start) * 1000.0 / ms)
+        apply(ease(p))
+        if p < 1.0:
+            widget.after(16, frame)
+        elif done:
+            done()
+
+    frame()
+
+
+def ease_bar(bar, target: float, ms: int = 240) -> None:
+    """Плавно подводит CTkProgressBar к цели, чтобы шкала не прыгала между шагами.
+
+    Прерываемо: новый вызов перехватывает управление у предыдущего.
+    """
+    try:
+        cur = bar.get()
+    except Exception:
+        cur = 0.0
+    target = max(0.0, min(1.0, target))
+    if abs(target - cur) < 0.004:
+        bar.set(target)
+        return
+    token = object()
+    bar._anim_tok = token
+
+    def apply(p):
+        if getattr(bar, "_anim_tok", None) is not token:
+            return  # перехвачено более свежим вызовом
+        bar.set(cur + (target - cur) * p)
+
+    tween(bar, ms, apply)
+
+
+def reveal(card, top: int, bottom: int = 0, drop: int = 16, ms: int = 220) -> None:
+    """Карточка мягко «оседает» на место при появлении (сверху вниз).
+
+    Нечастое событие (старт прошивки/загрузки) — уместный переход, не мешает скорости.
+    """
+    card.grid_configure(pady=(top + drop, bottom))
+    tween(card, ms, lambda p: card.grid_configure(pady=(round(top + drop * (1 - p)), bottom)))
+
+
+def ease_pct(label, cur: float, target: float, ms: int = 240) -> None:
+    """Плавно «докручивает» число процентов, чтобы оно не прыгало рывком. Прерываемо."""
+    if abs(target - cur) < 0.5:
+        label.configure(text=f"{round(target)}%")
+        return
+    token = object()
+    label._pct_tok = token
+
+    def apply(p):
+        if getattr(label, "_pct_tok", None) is not token:
+            return
+        label.configure(text=f"{round(cur + (target - cur) * p)}%")
+
+    tween(label, ms, apply)
+
+
+class Spinner(ctk.CTkCanvas):
+    """Крутящаяся дуга — честный индикатор ожидания вместо статичного «Загрузка…»."""
+
+    def __init__(self, master, size: int = 16, color=ACCENT, bg=CARD) -> None:
+        self._bg = bg
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0)
+        self.size, self.color = size, color
+        self._angle = 0
+        self._run = False
+        self._sync_bg()
+
+    def _sync_bg(self) -> None:
+        try:
+            self.configure(bg=_resolve(self._bg))
+        except tk.TclError:
+            pass
+
+    def set_bg(self, bg) -> None:
+        self._bg = bg
+        self._sync_bg()
+
+    def start(self) -> None:
+        if self._run:
+            return
+        self._run = True
+        self._spin()
+
+    def stop(self) -> None:
+        self._run = False
+        self.delete("all")
+
+    def _spin(self) -> None:
+        if not self._run:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._sync_bg()
+        self.delete("all")
+        p = 2
+        self.create_arc(p, p, self.size - p, self.size - p, start=self._angle, extent=270,
+                        style="arc", outline=_resolve(self.color), width=2)
+        self._angle = (self._angle - 20) % 360
+        self.after(28, self._spin)
+
+
+def fmt_eta(sec: float) -> str:
+    """Человекочитаемая оценка оставшегося времени: «~2 мин 10 с», «~45 с», «~1 ч 05 мин»."""
+    sec = int(max(0, sec))
+    if sec >= 3600:
+        h, m = sec // 3600, (sec % 3600) // 60
+        return tr(f"~{h} ч {m:02d} мин", f"~{h} h {m:02d} min")
+    if sec >= 60:
+        m, s = sec // 60, sec % 60
+        return tr(f"~{m} мин {s:02d} с", f"~{m} min {s:02d} s")
+    sec = max(5, (sec + 2) // 5 * 5)  # округляем к 5 с, чтобы не дёргалось
+    return tr(f"~{sec} с", f"~{sec} s")
+
+
+def loading_row(parent, text: str, *, bg=CARD):
+    """Строка ожидания: крутящийся индикатор + подпись. Сам останавливается при удалении."""
+    fr = ctk.CTkFrame(parent, fg_color="transparent")
+    sp = Spinner(fr, size=16, color=ACCENT, bg=bg)
+    sp.grid(row=0, column=0, padx=(2, 8))
+    ctk.CTkLabel(fr, text=text, font=font(12), text_color=MUTED).grid(row=0, column=1, sticky="w")
+    sp.start()
+    return fr
 
 
 def _ui_font_family() -> str:
@@ -1014,6 +1187,9 @@ class FirmwarePage(ctk.CTkFrame):
         self.update_btn.configure(state="disabled" if busy else "normal")
         self.erase_btn.configure(state="disabled" if busy else "normal")
         if busy:
+            self._flash_t0 = time.perf_counter()
+            self._eta = None
+            self._pct_shown = 0.0
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
             self.prog_pct.configure(text="")
@@ -1022,6 +1198,7 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.delete("1.0", "end")
             self.log.configure(state="disabled")
             self.prog.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+            reveal(self.prog, 10, 0)
         else:
             self.prog.grid_remove()
 
@@ -1308,9 +1485,29 @@ class FirmwarePage(ctk.CTkFrame):
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
-        self.prog_bar.set(ev.overall)
-        self.prog_pct.configure(text=f"{ev.overall * 100:.0f}%")
-        self.prog_sub.configure(text=f"{ev.step_name} — {ev.step_fraction * 100:.0f}%")
+        ease_bar(self.prog_bar, ev.overall)
+        target = ev.overall * 100
+        ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
+        self._pct_shown = target
+        sub = f"{ev.step_name} — {ev.step_fraction * 100:.0f}%"
+        eta = self._eta_text(ev.overall)
+        if eta:
+            sub += "   ·   " + eta
+        self.prog_sub.configure(text=sub)
+
+    def _eta_text(self, overall: float) -> str:
+        """Сглаженная оценка «осталось ~…» по прошедшему времени и доле выполнения."""
+        t0 = getattr(self, "_flash_t0", None)
+        if t0 is None:
+            return ""
+        elapsed = time.perf_counter() - t0
+        if overall <= 0.02 or elapsed < 3:
+            return tr("оцениваю время…", "estimating…")
+        raw = elapsed * (1 - overall) / overall
+        prev = getattr(self, "_eta", None)
+        # экспоненциальное сглаживание + не даём оценке расти в конце
+        self._eta = raw if prev is None else min(prev, prev * 0.6 + raw * 0.4) if raw < prev else prev * 0.7 + raw * 0.3
+        return tr("осталось ", "") + fmt_eta(self._eta) + tr("", " left")
 
     def toggle_fast(self) -> None:
         on = self.fast_var.get()
@@ -1365,62 +1562,151 @@ def _model_choices() -> list[tuple[str, str]]:
     return out
 
 
+def _ios_key(version: str) -> tuple:
+    """Ключ для сортировки версий iOS: «18.2» → (18, 2), новые выше."""
+    return tuple(int(p) for p in version.replace("-", ".").split(".") if p.isdigit()) or (0,)
+
+
 class ModelMultiPicker(ctk.CTkToplevel):
-    """Плитки моделей: нажми, чтобы выбрать; для каждой возьмём актуальную подписанную iOS."""
+    """Два режима: «по моделям» (плитки, последняя iOS каждой) и «по версии iOS» (одна версия на выбранные модели)."""
 
     COLS = 3
+    MODE_MODELS = "models"
+    MODE_VERSION = "version"
 
     def __init__(self, master: "DownloadCenter", choices: list, on_add) -> None:
         super().__init__(master)
         self.dc = master
         self.on_add = on_add
         self.title(tr("Несколько моделей", "Several models"))
-        self.geometry("720x620")
-        self.minsize(520, 460)
+        self.geometry("740x640")
+        self.minsize(560, 480)
         self.configure(fg_color=BG)
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(2, weight=1)
+        self.grid_rowconfigure(3, weight=1)
 
-        # шапка
-        ctk.CTkLabel(self, text=tr("Выберите модели", "Choose models"), font=font(20, True),
-                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=24, pady=(20, 2))
-        hb = ctk.CTkFrame(self, fg_color="transparent")
-        hb.grid(row=1, column=0, sticky="ew", padx=24, pady=(0, 10))
-        hb.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(hb, text=tr("Нажмите на модели — для каждой возьмём актуальную подписанную iOS.",
-                                 "Tap models — for each we'll take the latest signed iOS."),
-                     font=font(12), text_color=MUTED, anchor="w").grid(row=0, column=0, sticky="w")
-        link_button(hb, tr("Отметить все", "Select all"), lambda: self._all(True)).grid(row=0, column=1)
-        link_button(hb, tr("Снять", "Clear"), lambda: self._all(False)).grid(row=0, column=2, padx=(6, 0))
-
-        # сетка плиток
-        grid = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        grid.grid(row=2, column=0, sticky="nsew", padx=18)
-        for c in range(self.COLS):
-            grid.grid_columnconfigure(c, weight=1, uniform="tile")
-
-        self.selected: set[str] = set()
-        self.tiles: dict[str, dict] = {}     # ident -> {frame, mark, badge, size, sz}
-        self._order: list[str] = []
+        # уникальные модели
+        self._models: list[tuple[str, str]] = []
+        seen: set[str] = set()
         for label, ident in choices:
-            if ident in self.tiles:          # у модели может быть несколько идентификаторов — берём первый
+            if ident in seen:
                 continue
-            self._make_tile(grid, len(self._order), label, ident)
-            self._order.append(ident)
+            seen.add(ident)
+            self._models.append((label, ident))
+
+        # состояние
+        self.mode = self.MODE_MODELS
+        self.selected: set[str] = set()          # режим «по моделям»
+        self.tiles: dict[str, dict] = {}
+        self.ver_selected: set[str] = set()       # режим «по версии»
+        self.ver_rows: dict[str, dict] = {}
+        self._ver_index: dict[str, dict] = {}     # version -> {ident: fw}
+        self._ver_signed: dict[str, bool] = {}
+        self._ver_order: list[str] = []
+        self._cur_version: str = ""
+        self._ver_loaded = False
+
+        # шапка + переключатель режима
+        ctk.CTkLabel(self, text=tr("Несколько моделей", "Several models"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", padx=24, pady=(20, 6))
+        topbar = ctk.CTkFrame(self, fg_color="transparent")
+        topbar.grid(row=1, column=0, sticky="ew", padx=24)
+        topbar.grid_columnconfigure(1, weight=1)
+        self.mode_seg = ctk.CTkSegmentedButton(
+            topbar, values=[tr("По моделям", "By model"), tr("По версии iOS", "By iOS version")],
+            command=self._switch_mode, font=font(12), fg_color=BORDER, unselected_color=BORDER,
+            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
+        self.mode_seg.set(tr("По моделям", "By model"))
+        self.mode_seg.grid(row=0, column=0, sticky="w")
+        link_button(topbar, tr("Отметить все", "Select all"), lambda: self._select_all(True)).grid(row=0, column=2)
+        link_button(topbar, tr("Снять", "Clear"), lambda: self._select_all(False)).grid(row=0, column=3, padx=(6, 0))
+
+        self.subtitle = ctk.CTkLabel(self, text="", font=font(12), text_color=MUTED, anchor="w",
+                                     justify="left", wraplength=640)
+        self.subtitle.grid(row=2, column=0, sticky="w", padx=24, pady=(8, 8))
+
+        # контент: две панели, поднимаем нужную
+        holder = ctk.CTkFrame(self, fg_color="transparent")
+        holder.grid(row=3, column=0, sticky="nsew", padx=0)
+        holder.grid_columnconfigure(0, weight=1)
+        holder.grid_rowconfigure(0, weight=1)
+
+        # --- режим «по моделям»: плитки ---
+        self.models_frame = ctk.CTkScrollableFrame(holder, fg_color="transparent")
+        self.models_frame.grid(row=0, column=0, sticky="nsew", padx=18)
+        for c in range(self.COLS):
+            self.models_frame.grid_columnconfigure(c, weight=1, uniform="tile")
+        for i, (label, ident) in enumerate(self._models):
+            self._make_tile(self.models_frame, i, label, ident)
+
+        # --- режим «по версии iOS» ---
+        self.version_frame = ctk.CTkFrame(holder, fg_color="transparent")
+        self.version_frame.grid(row=0, column=0, sticky="nsew", padx=18)
+        self.version_frame.grid_columnconfigure(0, weight=1)
+        self.version_frame.grid_rowconfigure(1, weight=1)
+        selrow = ctk.CTkFrame(self.version_frame, fg_color="transparent")
+        selrow.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        ctk.CTkLabel(selrow, text=tr("Версия iOS:", "iOS version:"), font=font(13, True),
+                     text_color=TEXT).grid(row=0, column=0, padx=(6, 10))
+        self.ver_menu = ctk.CTkOptionMenu(selrow, values=["—"], command=self._on_version_change,
+                                          width=150, font=font(12), fg_color=CARD, button_color=BORDER,
+                                          button_hover_color=HOVER, text_color=TEXT, dropdown_font=font(12))
+        self.ver_menu.grid(row=0, column=1)
+        self.ver_badge = ctk.CTkLabel(selrow, text="", font=font(11, True), corner_radius=6)
+        self.ver_badge.grid(row=0, column=2, padx=10)
+        self.ver_scroll = ctk.CTkScrollableFrame(self.version_frame, fg_color="transparent")
+        self.ver_scroll.grid(row=1, column=0, sticky="nsew")
+        self.ver_scroll.grid_columnconfigure(1, weight=1)
+        self.ver_hint = ctk.CTkLabel(self.ver_scroll, text="", font=font(12), text_color=MUTED)
 
         # низ: сводка + кнопка
         foot = ctk.CTkFrame(self, fg_color="transparent")
-        foot.grid(row=3, column=0, sticky="ew", padx=24, pady=16)
+        foot.grid(row=4, column=0, sticky="ew", padx=24, pady=16)
         foot.grid_columnconfigure(0, weight=1)
         self.sel_lbl = ctk.CTkLabel(foot, text="", font=font(13, True), text_color=TEXT, anchor="w")
         self.sel_lbl.grid(row=0, column=0, sticky="w")
-        self.add_btn = primary_button(foot, tr("Добавить в список", "Add to list"), self._confirm, width=200)
+        self.add_btn = primary_button(foot, tr("Добавить в список", "Add to list"), self._confirm, width=210)
         self.add_btn.grid(row=0, column=1)
 
-        self._update_summary()
+        self._show_mode(self.MODE_MODELS)
         self.after(50, self.grab_set)
-        self.after(150, self._load_versions)
+        self.after(150, self._load_tile_versions)
 
+    # ---------- переключение режимов ----------
+    def _switch_mode(self, value: str) -> None:
+        mode = self.MODE_VERSION if value == tr("По версии iOS", "By iOS version") else self.MODE_MODELS
+        self._show_mode(mode)
+        if mode == self.MODE_VERSION:
+            self._ensure_versions()
+
+    def _show_mode(self, mode: str) -> None:
+        self.mode = mode
+        if mode == self.MODE_MODELS:
+            self.version_frame.grid_remove()
+            self.models_frame.grid()
+            self.subtitle.configure(text=tr(
+                "Нажмите на модели — для каждой возьмём актуальную подписанную iOS.",
+                "Tap models — for each we'll take the latest signed iOS."))
+        else:
+            self.models_frame.grid_remove()
+            self.version_frame.grid()
+            self.subtitle.configure(text=tr(
+                "Выберите версию iOS, затем отметьте модели, на которые её скачать.",
+                "Pick an iOS version, then tick the models to download it for."))
+        self._update_summary()
+
+    def _select_all(self, value: bool) -> None:
+        if self.mode == self.MODE_MODELS:
+            self.selected = {i for _l, i in self._models} if value else set()
+            for _l, ident in self._models:
+                self._paint(ident)
+        else:
+            avail = set(self._ver_index.get(self._cur_version, {}))
+            self.ver_selected = set(avail) if value else set()
+            self._render_version_list(self._cur_version)
+        self._update_summary()
+
+    # ---------- режим «по моделям» (плитки) ----------
     def _make_tile(self, parent, i: int, label: str, ident: str) -> None:
         r, c = divmod(i, self.COLS)
         fr = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
@@ -1446,10 +1732,7 @@ class ModelMultiPicker(ctk.CTkToplevel):
             w.bind("<Button-1>", lambda _e, idn=ident: self._toggle(idn))
 
     def _toggle(self, ident: str) -> None:
-        if ident in self.selected:
-            self.selected.discard(ident)
-        else:
-            self.selected.add(ident)
+        self.selected.discard(ident) if ident in self.selected else self.selected.add(ident)
         self._paint(ident)
         self._update_summary()
 
@@ -1465,25 +1748,9 @@ class ModelMultiPicker(ctk.CTkToplevel):
         except tk.TclError:
             pass
 
-    def _all(self, value: bool) -> None:
-        self.selected = set(self._order) if value else set()
-        for ident in self._order:
-            self._paint(ident)
-        self._update_summary()
-
-    def _update_summary(self) -> None:
-        n = len(self.selected)
-        total = sum(self.tiles[i]["sz"] for i in self.selected if i in self.tiles)
-        if n:
-            size = f" · ~{human_size(total)}" if total else ""
-            self.sel_lbl.configure(text=tr(f"Выбрано моделей: {n}{size}", f"Selected: {n}{size}"))
-        else:
-            self.sel_lbl.configure(text=tr("Ничего не выбрано", "Nothing selected"))
-        self.add_btn.configure(state="disabled" if not n else "normal")
-
-    def _load_versions(self) -> None:
+    def _load_tile_versions(self) -> None:
         """Фоном подтягиваем актуальную подписанную iOS и размер для каждой плитки."""
-        idents = list(self._order)
+        idents = [i for _l, i in self._models]
 
         def work():
             for ident in idents:
@@ -1516,17 +1783,146 @@ class ModelMultiPicker(ctk.CTkToplevel):
                 t["size"].configure(text="")
         except tk.TclError:
             return
-        if ident in self.selected:
+        if self.mode == self.MODE_MODELS and ident in self.selected:
             self._update_summary()
 
-    def _confirm(self) -> None:
-        idents = list(self.selected)
-        if not idents:
-            messagebox.showinfo(tr("Несколько моделей", "Several models"),
-                                tr("Отметьте хотя бы одну модель.", "Tick at least one model."))
+    # ---------- режим «по версии iOS» ----------
+    def _ensure_versions(self) -> None:
+        if self._ver_loaded:
             return
-        self.on_add(idents)
+        self.ver_menu.configure(state="disabled")
+        self.ver_hint.configure(text=tr("Загружаем список версий…", "Loading versions…"))
+        self.ver_hint.grid(row=0, column=0, columnspan=3, sticky="w", padx=8, pady=8)
+        models = list(self._models)
+
+        def work():
+            index: dict[str, dict] = {}
+            signed: dict[str, bool] = {}
+            for _label, ident in models:
+                items = self.dc._catalog.get(ident)
+                if items is None:
+                    try:
+                        items = fetch_firmwares(ident)
+                    except Exception:  # noqa: BLE001
+                        items = []
+                    self.dc._catalog[ident] = items
+                for fw in items:
+                    d = index.setdefault(fw.version, {})
+                    cur = d.get(ident)
+                    if cur is None or (fw.signed and not cur.signed):
+                        d[ident] = fw
+                    if fw.signed:
+                        signed[fw.version] = True
+            order = sorted(index, key=_ios_key, reverse=True)
+            return index, signed, order
+
+        def done(res):
+            if not self.winfo_exists():
+                return
+            self._ver_index, self._ver_signed, self._ver_order = res
+            self._ver_loaded = True
+            if not self._ver_order:
+                self.ver_hint.configure(text=tr("Версии не найдены.", "No versions found."))
+                return
+            self.ver_menu.configure(state="normal", values=self._ver_order)
+            self._cur_version = self._ver_order[0]
+            self.ver_menu.set(self._cur_version)
+            self._render_version_list(self._cur_version)
+
+        def fail(e):
+            if self.winfo_exists():
+                self.ver_hint.configure(text=tr(f"Не удалось получить списки: {e}",
+                                                f"Could not fetch lists: {e}"),
+                                        text_color=BADGE["bad"][1])
+
+        self.dc.bg.run(work, done, fail)
+
+    def _on_version_change(self, version: str) -> None:
+        self._cur_version = version
+        self.ver_selected &= set(self._ver_index.get(version, {}))   # оставляем только доступные
+        self._render_version_list(version)
+        self._update_summary()
+
+    def _render_version_list(self, version: str) -> None:
+        for w in self.ver_scroll.winfo_children():
+            w.destroy()
+        self.ver_rows = {}
+        d = self._ver_index.get(version, {})
+        if self._ver_signed.get(version):
+            self.ver_badge.configure(text=tr("● подписывается", "● signed"),
+                                     text_color=BADGE["ok"][1], fg_color=BADGE["ok"][0])
+        else:
+            self.ver_badge.configure(text=tr("● не подписывается (архив)", "● not signed (archive)"),
+                                     text_color=BADGE["warn"][1], fg_color=BADGE["warn"][0])
+        for r, (label, ident) in enumerate(self._models):
+            fw = d.get(ident)
+            row = ctk.CTkFrame(self.ver_scroll, fg_color=STRIPE if r % 2 else "transparent", corner_radius=8)
+            row.grid(row=r, column=0, columnspan=3, sticky="ew", pady=1)
+            row.grid_columnconfigure(1, weight=1)
+            var = ctk.BooleanVar(value=ident in self.ver_selected)
+            box = ctk.CTkCheckBox(row, text="", variable=var, width=22, checkbox_width=20, checkbox_height=20,
+                                  corner_radius=5, fg_color=ACCENT, hover_color=ACCENT_HOVER,
+                                  checkmark_color=ACCENT_TEXT, border_color=BORDER,
+                                  command=lambda idn=ident, v=var: self._toggle_ver(idn, v))
+            box.grid(row=0, column=0, padx=(10, 8), pady=8)
+            ctk.CTkLabel(row, text=label, font=font(13, True),
+                         text_color=TEXT if fw else MUTED, anchor="w").grid(row=0, column=1, sticky="w")
+            if fw is not None:
+                ctk.CTkLabel(row, text=human_size(fw.size), font=font(12), text_color=MUTED,
+                             width=74, anchor="e").grid(row=0, column=2, padx=(0, 14))
+            else:
+                box.configure(state="disabled")
+                ctk.CTkLabel(row, text=tr("недоступна", "unavailable"), font=font(11),
+                             text_color=BADGE["warn"][1], fg_color=BADGE["warn"][0], corner_radius=6).grid(
+                    row=0, column=2, padx=(0, 12), ipadx=7, ipady=2)
+            self.ver_rows[ident] = {"var": var, "box": box}
+
+    def _toggle_ver(self, ident: str, var) -> None:
+        if var.get():
+            self.ver_selected.add(ident)
+        else:
+            self.ver_selected.discard(ident)
+        self._update_summary()
+
+    # ---------- общее ----------
+    def _update_summary(self) -> None:
+        if self.mode == self.MODE_MODELS:
+            n = len(self.selected)
+            total = sum(self.tiles[i]["sz"] for i in self.selected if i in self.tiles)
+            size = f" · ~{human_size(total)}" if total else ""
+            text = tr(f"Выбрано моделей: {n}{size}", f"Selected: {n}{size}") if n \
+                else tr("Ничего не выбрано", "Nothing selected")
+        else:
+            n = len(self.ver_selected)
+            d = self._ver_index.get(self._cur_version, {})
+            total = sum(d[i].size for i in self.ver_selected if i in d)
+            size = f" · ~{human_size(total)}" if total else ""
+            ver = f" · iOS {self._cur_version}" if self._cur_version else ""
+            text = tr(f"Выбрано: {n}{ver}{size}", f"Selected: {n}{ver}{size}") if n \
+                else tr("Ничего не выбрано", "Nothing selected")
+        self.sel_lbl.configure(text=text)
+        self.add_btn.configure(state="disabled" if not n else "normal")
+
+    def _confirm(self) -> None:
+        if self.mode == self.MODE_MODELS:
+            idents = list(self.selected)
+            if not idents:
+                return
+            self.on_add(idents)
+            self.destroy()
+            return
+        # режим «по версии»
+        d = self._ver_index.get(self._cur_version, {})
+        fws = [d[i] for i in self.ver_selected if i in d]
+        if not fws:
+            return
+        added, skipped = self.dc.add_firmwares(fws)
         self.destroy()
+        parts = [tr(f"Добавлено версий: {added}. Теперь нажмите «Скачать выбранные».",
+                    f"Added versions: {added}. Now press “Download selected”.")]
+        if skipped:
+            parts.append(tr(f"Уже есть в папке: {skipped}.", f"Already in folder: {skipped}."))
+        messagebox.showinfo(tr("Несколько моделей", "Several models"), " ".join(parts))
 
 
 class DownloadCenter(ctk.CTkToplevel):
@@ -1594,8 +1990,7 @@ class DownloadCenter(ctk.CTkToplevel):
         self.list = ctk.CTkScrollableFrame(card, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew", padx=6, pady=(2, 6))
         self.list.grid_columnconfigure(0, weight=1)
-        self.hint = ctk.CTkLabel(self.list, text=tr("Загрузка списка…", "Loading list…"),
-                                 font=font(12), text_color=MUTED)
+        self.hint = loading_row(self.list, tr("Загрузка списка…", "Loading list…"))
         self.hint.grid(row=0, column=0, sticky="w", padx=8, pady=8)
 
         # низ: сводка + кнопки + прогресс
@@ -1708,6 +2103,24 @@ class DownloadCenter(ctk.CTkToplevel):
 
         self.bg.run(work, done, fail)
 
+    def add_firmwares(self, fws: list) -> tuple[int, int]:
+        """Положить конкретные прошивки в корзину (режим «по версии»). Возвращает (добавлено, пропущено)."""
+        added = skipped = 0
+        for fw in fws:
+            if fw.build in self._present_builds(fw.identifier):
+                skipped += 1
+                continue
+            key = (fw.identifier, fw.build)
+            if key in self.selected:
+                continue
+            self.selected[key] = fw
+            added += 1
+        ident = self._by_label.get(self.model_var.get())
+        if ident:
+            self.render_firmwares(ident)
+        self.update_summary()
+        return added, skipped
+
     def _present_builds(self, identifier: str) -> set[str]:
         return {i.build for i in self.app.fw_page.library if i.fits(identifier)}
 
@@ -1721,8 +2134,7 @@ class DownloadCenter(ctk.CTkToplevel):
             return
         for w in self.list.winfo_children():
             w.destroy()
-        self.hint = ctk.CTkLabel(self.list, text=tr("Загрузка списка…", "Loading list…"),
-                                 font=font(12), text_color=MUTED)
+        self.hint = loading_row(self.list, tr("Загрузка списка…", "Loading list…"))
         self.hint.grid(row=0, column=0, sticky="w", padx=8, pady=8)
 
         def work():
@@ -1839,6 +2251,7 @@ class DownloadCenter(ctk.CTkToplevel):
         self.update_summary()
         if busy:
             self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
+            reveal(self.prog, 0, 16)
         else:
             self.prog.grid_remove()
 
@@ -1941,6 +2354,7 @@ class BatteryPage(ctk.CTkFrame):
         self.bg = app.bg
         self.last_report: Optional[BatteryReport] = None
         self.last_ioreg: dict = {}
+        self._before: Optional[BatteryReport] = None  # «старая» АКБ для сравнения при замене
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(3, weight=1)
 
@@ -1953,11 +2367,14 @@ class BatteryPage(ctk.CTkFrame):
         self.status_dot.grid(row=0, column=1, padx=(0, 4))
         self.verdict = Badge(bar, tr("не проверено", "not checked"), "info")
         self.verdict.grid(row=0, column=2, padx=(0, 8))
+        link_button(bar, tr("Калибровка здоровья", "Calibrate health"),
+                    lambda: InfoDialog(self, tr("Калибровка здоровья", "Battery health calibration"),
+                                       calibration_guide())).grid(row=0, column=3)
         link_button(bar, tr("Сообщение об АКБ", "Battery message"),
                     lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
-                                       repair_guide())).grid(row=0, column=3)
+                                       repair_guide())).grid(row=0, column=4)
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
-        self.check_btn.grid(row=0, column=4, padx=(8, 0))
+        self.check_btn.grid(row=0, column=5, padx=(8, 0))
 
         self.table = KVTable(self, tr("Показатели", "Readings"))
         self.table.grid(row=1, column=0, sticky="ew")
@@ -1983,12 +2400,25 @@ class BatteryPage(ctk.CTkFrame):
                              "rewritten over USB — a programmer does that. Save the old battery's data BEFORE "
                              "replacing it.")).grid(row=1, column=0, sticky="ew", padx=14, pady=(2, 8))
         btns = ctk.CTkFrame(repl, fg_color="transparent")
-        btns.grid(row=2, column=0, sticky="w", padx=10, pady=(0, 10))
+        btns.grid(row=2, column=0, sticky="w", padx=10, pady=(0, 8))
         secondary_button(btns, tr("Сохранить данные старой батареи", "Save old battery data"), self.save_profile,
                          width=270).pack(side="left", padx=4)
         link_button(btns, tr("Инструкция по замене", "Replacement guide"),
                     lambda: InfoDialog(self, tr("Замена батареи", "Battery replacement"),
                                        replacement_guide())).pack(side="left", padx=4)
+
+        # мастер проверки: «запомнить старую» → заменить АКБ → «проверить новую» (сравнение)
+        ctk.CTkFrame(repl, height=1, fg_color=BORDER).grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 8))
+        wiz = ctk.CTkFrame(repl, fg_color="transparent")
+        wiz.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 6))
+        wiz.grid_columnconfigure(2, weight=1)
+        secondary_button(wiz, tr("① Запомнить старую", "① Remember old"), self.snapshot_old,
+                         width=190).grid(row=0, column=0, padx=4)
+        self.check_new_btn = primary_button(wiz, tr("② Проверить новую", "② Check new"), self.check_new, width=190)
+        self.check_new_btn.grid(row=0, column=1, padx=4)
+        self.before_chip = ctk.CTkLabel(wiz, text=tr("старая не запомнена", "old not saved"),
+                                        font=font(11), text_color=MUTED, anchor="w")
+        self.before_chip.grid(row=0, column=2, sticky="w", padx=10)
 
         self.findings = ctk.CTkScrollableFrame(self, fg_color="transparent", label_text="")
         self.findings.grid(row=3, column=0, sticky="nsew")
@@ -2064,8 +2494,50 @@ class BatteryPage(ctk.CTkFrame):
                                f"Data saved:\n{path}\n\nGive the file to the programmer when writing "
                                "the new battery."))
 
-    def show(self, r: BatteryReport) -> None:
-        worst = max((f.level for f in r.findings),
+    def _before_summary(self, r: BatteryReport) -> str:
+        cyc = "—" if r.cycle_count is None else str(r.cycle_count)
+        hp = "—" if r.health_percent is None else f"{r.health_percent:.0f}%"
+        return tr(f"старая: {cyc} циклов · {hp}", f"old: {cyc} cycles · {hp}")
+
+    def snapshot_old(self) -> None:
+        """Шаг ①: запоминаем показатели текущей (старой) батареи для сравнения."""
+        if not self.last_report:
+            messagebox.showinfo(tr("Замена батареи", "Battery replacement"),
+                                tr("Сначала нажмите «Проверить», чтобы прочитать старую батарею.",
+                                   "Press \u00abCheck\u00bb first to read the old battery."))
+            return
+        self._before = self.last_report
+        self.before_chip.configure(text=self._before_summary(self._before) + tr("  ·  замените АКБ и жмите ②",
+                                                                                "  ·  swap the battery, then ②"),
+                                   text_color=ACCENT)
+
+    def check_new(self) -> None:
+        """Шаг ②: читаем новую батарею и сравниваем со «старой»."""
+        from iflasher.device import read_battery_report
+
+        self.check_new_btn.configure(state="disabled", text=tr("Читаем…", "Reading…"))
+
+        def done(res):
+            self.check_new_btn.configure(state="normal", text=tr("② Проверить новую", "② Check new"))
+            self.last_report, self.last_ioreg = res
+            extra = compare_replacement(self._before, res[0]) if self._before else None
+            if extra is None:
+                messagebox.showinfo(tr("Замена батареи", "Battery replacement"),
+                                    tr("«Старая» не запомнена — показываю только новую. Для сравнения "
+                                       "сначала нажмите ① на старой батарее.",
+                                       "No \u00abold\u00bb snapshot — showing the new battery only. For a "
+                                       "comparison, press ① on the old battery first."))
+            self.show(res[0], extra=extra)
+
+        def fail(e):
+            self.check_new_btn.configure(state="normal", text=tr("② Проверить новую", "② Check new"))
+            messagebox.showerror(tr("Аккумулятор", "Battery"), str(e))
+
+        self.bg.run(read_battery_report, done, fail)
+
+    def show(self, r: BatteryReport, extra: Optional[list["Finding"]] = None) -> None:
+        all_findings = (extra or []) + r.findings
+        worst = max((f.level for f in all_findings),
                     key=[Level.OK, Level.INFO, Level.WARNING, Level.PROBLEM].index, default=Level.INFO)
         verdict = {Level.OK: (tr("Аккумулятор в порядке", "Battery is fine"), "ok"),
                    Level.INFO: (tr("Проверено", "Checked"), "info"),
@@ -2087,8 +2559,19 @@ class BatteryPage(ctk.CTkFrame):
                         PairingState.UNKNOWN_PART: tr("Неизвестная деталь", "Unknown Part"),
                         PairingState.UNCERTAIN: tr("не определено", "undetermined")}[state]
         mah = tr(" мА·ч", " mAh")
-        self.table.set_rows([
-            (tr("Здоровье", "Health"), f(r.health_percent, "%")),
+        # здоровье двумя способами: как показывает iOS и расчёт по ёмкостям
+        if r.health_ios is not None and r.health_computed is not None:
+            diff = abs(r.health_ios - r.health_computed)
+            mark = tr("  ⚠ расхождение", "  ⚠ mismatch") if diff > HEALTH_MISMATCH_THRESHOLD else ""
+            health_rows = [
+                (tr("Здоровье (iOS)", "Health (iOS)"), f(r.health_ios, "%")),
+                (tr("Здоровье (расчёт)", "Health (computed)"), f(r.health_computed, "%") + mark),
+            ]
+        else:
+            src = tr(" (iOS)", " (iOS)") if r.health_source and r.health_source.startswith("iOS") \
+                else tr(" (расчёт)", " (computed)") if r.health_percent is not None else ""
+            health_rows = [(tr("Здоровье", "Health") + src, f(r.health_percent, "%"))]
+        self.table.set_rows(health_rows + [
             (tr("Циклы зарядки", "Charge cycles"), f(r.cycle_count)),
             (tr("Заводская ёмкость", "Design capacity"), f(r.design_capacity, mah)),
             (tr("Фактическая ёмкость", "Full-charge capacity"), f(r.full_charge_capacity, mah)),
@@ -2107,7 +2590,7 @@ class BatteryPage(ctk.CTkFrame):
 
         for w in self.findings.winfo_children():
             w.destroy()
-        for i, fnd in enumerate(r.findings):
+        for i, fnd in enumerate(all_findings):
             kind = LEVEL_BADGE[fnd.level]
             card = Card(self.findings)
             card.grid(row=i, column=0, sticky="ew", pady=3)
@@ -2211,12 +2694,12 @@ class MultiRow(Card):
 
     def on(self, kind: str, data) -> None:
         if kind == "progress":
-            self.bar.set(data.overall)
+            ease_bar(self.bar, data.overall)
             self.status.configure(text=f"{data.step_name} — {data.overall * 100:.0f}%", text_color=TEXT)
         elif kind == "log":
             pass
         elif kind == "done":
-            self.bar.set(1.0)
+            ease_bar(self.bar, 1.0)
             self.status.configure(text=tr("Готово", "Done"), text_color=BADGE["ok"][1])
             self.badge.set(tr("✓ готово", "✓ done"), "ok")
         elif kind == "error":
@@ -3070,9 +3553,32 @@ class App(ctk.CTk):
                     pass
             self._refresh_canvases(ch)
 
+    def _start_dot_pulse(self) -> None:
+        """Точка «дышит» оранжевым, пока идёт поиск устройства."""
+        self._dot_pulse = True
+        self._dot_phase = 0.0
+        self._pulse_dot()
+
+    def _pulse_dot(self) -> None:
+        if not getattr(self, "_dot_pulse", False):
+            return
+        try:
+            if not self.dot.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self._dot_phase = (self._dot_phase + 0.055) % 1.0
+        k = (math.sin(self._dot_phase * 2 * math.pi) + 1) / 2  # 0..1
+        self.dot.configure(text_color=_mix(MUTED, ACCENT, k))
+        self.after(40, self._pulse_dot)
+
+    def _stop_dot_pulse(self) -> None:
+        self._dot_pulse = False
+
     def refresh_device(self) -> None:
         self.strip_text.configure(text=tr("Поиск устройства…", "Searching for device…"))
         self.dot.configure(text_color=MUTED)
+        self._start_dot_pulse()
 
         def work():
             d = detect_device()
@@ -3090,10 +3596,13 @@ class App(ctk.CTk):
         self.bg.run(work, self.apply_device)
 
     def apply_device(self, res) -> None:
+        self._stop_dot_pulse()
         self.device, self.signed, self.remote = res
         d = self.device
         if d:
-            self.dot.configure(text_color=BADGE["ok"][1])
+            # мягкий переход точки к зелёному «подключено»
+            tween(self.dot, 260, lambda p: self.dot.configure(
+                text_color=_mix(ACCENT, BADGE["ok"][1], p)))
             parts = [d.name or model_name(d.product_type), model_name(d.product_type)]
             if d.ios_version:
                 parts.append(f"iOS {d.ios_version}")

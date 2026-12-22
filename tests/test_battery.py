@@ -80,3 +80,67 @@ def test_profile_encodes_bytes():
     ioreg = {"Serial": "X1", "ManufacturerData": b"\x01\x02\xab"}
     prof = battery_profile(ioreg, parse_battery(ioreg, DEVICE))
     assert prof["raw_ioregistry"]["ManufacturerData"] == "0102ab"
+
+
+def test_health_two_ways_and_mismatch():
+    # iOS говорит 100%, но по ёмкостям выходит ~79% — расхождение → совет откалибровать
+    ioreg = {"Serial": "F8Y12345ABCD", "CycleCount": 120, "MaximumCapacityPercent": 100,
+             "DesignCapacity": 3227, "AppleRawMaxCapacity": 2550}
+    r = parse_battery(ioreg, DEVICE)
+    assert r.health_ios == 100.0
+    assert r.health_computed == 79.0
+    assert r.health_percent == 100.0  # основной показатель — от iOS
+    assert levels(r)["Здоровье стоит откалибровать (расхождение 21%)"] == Level.WARNING
+
+
+def test_health_two_ways_agree_no_calibration_hint():
+    ioreg = {"Serial": "F8Y12345ABCD", "CycleCount": 120, "MaximumCapacityPercent": 92,
+             "DesignCapacity": 3227, "AppleRawMaxCapacity": 2990}  # расчёт ~92.7%
+    r = parse_battery(ioreg, DEVICE)
+    assert not any("откалибровать" in f.title for f in r.findings)
+
+
+def _cmp_titles(before, after):
+    from iflasher.battery import compare_replacement
+    return {f.title.split(":")[0].split("  ")[0]: f.level for f in compare_replacement(before, after)}
+
+
+def test_replacement_genuine_new_battery():
+    old = parse_battery({"Serial": "OLDSERIAL01", "CycleCount": 480, "DesignCapacity": 3227,
+                         "AppleRawMaxCapacity": 2700}, DEVICE)
+    new = parse_battery({"Serial": "NEWSERIAL99", "CycleCount": 2, "DesignCapacity": 3227,
+                         "AppleRawMaxCapacity": 3227}, DEVICE)
+    titles = _cmp_titles(old, new)
+    assert any(t.startswith("Похоже на новую батарею") for t in titles)
+    assert all(lvl != Level.PROBLEM for lvl in titles.values())
+
+
+def test_replacement_same_serial_not_replaced():
+    old = parse_battery({"Serial": "SAMESER123", "CycleCount": 300, "DesignCapacity": 3000,
+                         "AppleRawMaxCapacity": 2800}, DEVICE)
+    new = parse_battery({"Serial": "SAMESER123", "CycleCount": 0, "DesignCapacity": 3000,
+                         "AppleRawMaxCapacity": 3000}, DEVICE)
+    titles = _cmp_titles(old, new)
+    assert titles.get("Серийный номер не изменился") == Level.PROBLEM
+
+
+def test_replacement_used_sold_as_new():
+    old = parse_battery({"Serial": "OLD", "CycleCount": 500, "DesignCapacity": 3000,
+                         "AppleRawMaxCapacity": 2500}, DEVICE)
+    # «новая» с кучей циклов
+    used = parse_battery({"Serial": "USED1", "CycleCount": 220, "DesignCapacity": 3000,
+                          "AppleRawMaxCapacity": 2900}, DEVICE)
+    assert any("циклов" in t for t in _cmp_titles(old, used))
+    # обнулённый счётчик при износе
+    reset = parse_battery({"Serial": "RST1", "CycleCount": 0, "DesignCapacity": 3000,
+                           "AppleRawMaxCapacity": 2550}, DEVICE)
+    titles = _cmp_titles(old, reset)
+    assert titles.get("0 циклов, но здоровье уже не 100%") == Level.WARNING
+
+
+def test_replacement_unpaired_new_part():
+    old = parse_battery({"Serial": "OLD", "CycleCount": 400, "DesignCapacity": 3000,
+                         "AppleRawMaxCapacity": 2700}, DEVICE)
+    new = parse_battery({"Serial": "", "CurrentCapacity": 55}, DEVICE)
+    titles = _cmp_titles(old, new)
+    assert any("не привязана" in t for t in titles)
