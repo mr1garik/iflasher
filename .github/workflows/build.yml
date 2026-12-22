@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    paths-ignore:
+      - "README.md"
+      - "DESIGN.md"
+      - "docs/**"
+      - ".gitignore"
   workflow_dispatch:
 
 permissions:
@@ -116,6 +121,7 @@ jobs:
     needs: [version, windows, macos_arm]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { path: artifacts, merge-multiple: true }
       - uses: softprops/action-gh-release@v2
@@ -123,10 +129,5 @@ jobs:
           tag_name: v${{ needs.version.outputs.version }}
           name: iFlasher v${{ needs.version.outputs.version }}
           files: artifacts/*
-          body: |
-            **Windows 10/11:** `iFlasher-Setup-Windows.exe` — установщик, ставится как обычная программа.
-            Нужна программа Apple Devices (Microsoft Store) или iTunes.
-
-            **Mac на Apple Silicon (M1/M2/M3/M4):** `iFlasher-macOS-AppleSilicon.dmg`. При первом запуске: правый клик → «Открыть».
-
-            Интерфейс на русском и английском (переключатель RU/EN). / UI in Russian and English (RU/EN switch).
+          # Текст релиза берём из RELEASE_NOTES.md — его и правим перед каждым выпуском.
+          body_path: RELEASE_NOTES.md
