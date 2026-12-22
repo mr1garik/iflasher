@@ -126,6 +126,23 @@ def render(name: str, size: int, hex_color: str) -> Optional["Image.Image"]:
         ARC(0.34, 0.24, 0.66, 0.56, 180, 360)
         RR(0.28, 0.46, 0.72, 0.80, 0.08)
         FOVAL(0.46, 0.57, 0.54, 0.65)
+    elif name == "sun":
+        FOVAL(0.40, 0.40, 0.60, 0.60)
+        for k in range(8):
+            a = math.pi * 2 * k / 8
+            x1, y1 = 0.5 + math.cos(a) * 0.30, 0.5 + math.sin(a) * 0.30
+            x2, y2 = 0.5 + math.cos(a) * 0.44, 0.5 + math.sin(a) * 0.44
+            _cap_line(d, [S * x1, S * y1, S * x2, S * y2], col, w)
+    elif name == "moon":
+        d.ellipse([S * 0.24, S * 0.16, S * 0.80, S * 0.84], fill=col)       # диск
+        d.ellipse([S * 0.40, S * 0.06, S * 0.98, S * 0.74], fill=(0, 0, 0, 0))  # вырез → полумесяц
+    elif name == "globe":
+        OVAL(0.16, 0.16, 0.84, 0.84)
+        OVAL(0.37, 0.16, 0.63, 0.84)   # меридиан (узкий овал)
+        L(0.16, 0.5, 0.84, 0.5)        # экватор
+    elif name == "theme":
+        OVAL(0.18, 0.18, 0.82, 0.82)
+        d.pieslice([S * 0.18, S * 0.18, S * 0.82, S * 0.82], -90, 90, fill=col)  # правая половина
     elif name == "gear":
         cx = cy = 0.5
         Rr, rr = 0.26, 0.12
