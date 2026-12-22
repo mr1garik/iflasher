@@ -3956,16 +3956,40 @@ class App(ctk.CTk):
         if key == "multi":
             self.flash_page.tkraise()
             self.flash_page.show_mode(FlashPage.MULTI)
+            self._animate_page_in(self.flash_page)
             for k, b in self.nav.items():
                 b.set_active(k == "fw")
             return
-        self.pages[key].tkraise()
+        page = self.pages[key]
+        page.tkraise()
+        self._animate_page_in(page)
         if key == "fw":
             self.flash_page.on_show()
         elif key == "settings":
             self.settings_page.on_show()
         for k, b in self.nav.items():
             b.set_active(k == key)
+
+    def _animate_page_in(self, page) -> None:
+        """Лёгкое «оседание» страницы при переключении вкладки (подъём на место)."""
+        if getattr(self, "_reduce_motion", False):
+            return
+        drop = 14
+        try:
+            page.grid_configure(pady=(drop, 0))
+        except tk.TclError:
+            return
+        page._anim_tok = tok = object()
+
+        def apply(p):
+            if getattr(page, "_anim_tok", None) is not tok:
+                return  # перехвачено более свежим переключением
+            try:
+                page.grid_configure(pady=(round(drop * (1 - p)), 0))
+            except tk.TclError:
+                pass
+
+        tween(page, 170, apply)
 
     def _set_window_icon(self) -> None:
         """Иконка окна/панели задач из фирменного набора (без PIL — Tk читает PNG)."""
