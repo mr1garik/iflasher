@@ -205,6 +205,14 @@ class Icon(ctk.CTkCanvas):
         elif n == "plus":
             L(S / 2, p, S / 2, S - p)
             L(p, S / 2, S - p, S / 2)
+        elif n == "gear":
+            # «ползунки настроек» — три линии с кружком-регулятором на каждой
+            kr = max(2, S * 0.1)
+            for ry, kx in ((0.3, 0.66), (0.52, 0.38), (0.74, 0.6)):
+                y = S * ry
+                L(p, y, S - p, y)
+                xx = S * kx
+                c.create_oval(xx - kr, y - kr, xx + kr, y + kr, fill=bg, outline=col, width=w)
 
 
 def _rr_pts(x1, y1, x2, y2, r):
@@ -469,56 +477,6 @@ class TabButton(ctk.CTkFrame):
             return
         self.configure(fg_color=HOVER if on else "transparent")
         self.ic.set_bg(HOVER if on else self.base_bg)
-
-
-class AboutDialog(ctk.CTkToplevel):
-    """Окно «О программе»: описание + аккуратный блок «Другие проекты» с карточками."""
-
-    def __init__(self, master) -> None:
-        super().__init__(master)
-        self.title(tr("О программе", "About"))
-        self.geometry("580x620")
-        self.configure(fg_color=BG)
-
-        # шапка: логотип + название + версия
-        head = ctk.CTkFrame(self, fg_color="transparent")
-        head.pack(fill="x", padx=24, pady=(22, 6))
-        try:
-            self._logo_img = tk.PhotoImage(file=asset_path("icon_256.png")).subsample(4, 4)  # 256 → 64
-            tk.Label(head, image=self._logo_img, bd=0, highlightthickness=0,
-                     bg=BG[0] if ctk.get_appearance_mode().lower() == "light" else BG[1]).pack(
-                side="left", padx=(0, 12))
-        except Exception:
-            pass
-        ctk.CTkLabel(head, text="iFlasher", font=font(24, True), text_color=TEXT).pack(side="left")
-        ctk.CTkLabel(head, text=f"v{__version__}", font=font(12), text_color=MUTED).pack(
-            side="left", padx=(8, 0), pady=(10, 0))
-        secondary_button(head, tr("Проверить обновления", "Check for updates"),
-                         lambda: master._check_update(silent=False), width=190).pack(
-            side="right", pady=(6, 0))
-
-        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=20)
-        body.grid_columnconfigure(0, weight=1)
-
-        ctk.CTkLabel(body, text=about_intro(), font=font(13), text_color=TEXT, anchor="w",
-                     justify="left", wraplength=500).grid(row=0, column=0, sticky="ew", pady=(4, 10))
-        ctk.CTkLabel(body, text=about_legal(), font=font(11), text_color=MUTED, anchor="w",
-                     justify="left", wraplength=500).grid(row=1, column=0, sticky="ew", pady=(0, 14))
-
-        ctk.CTkFrame(body, height=1, fg_color=BORDER).grid(row=2, column=0, sticky="ew", pady=(0, 12))
-        ctk.CTkLabel(body, text=tr("Другие проекты", "Other projects"), font=font(14, True),
-                     text_color=TEXT, anchor="w").grid(row=3, column=0, sticky="w", pady=(0, 8))
-
-        cards = ctk.CTkFrame(body, fg_color="transparent")
-        cards.grid(row=4, column=0, sticky="ew")
-        cards.grid_columnconfigure(0, weight=1)
-        for i, (name, sub_ru, sub_en, url) in enumerate(OTHER_PROJECTS):
-            ProjectCard(cards, name, tr(sub_ru, sub_en), url).grid(row=i, column=0, sticky="ew", pady=4)
-
-        primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(
-            anchor="e", padx=24, pady=16)
-        self.after(50, self.grab_set)
 
 
 class PhoneIcon(ctk.CTkFrame):
@@ -2589,15 +2547,181 @@ class FlashPage(ctk.CTkFrame):
         self.show_mode(self.current)
 
 
+class SettingsPage(ctk.CTkFrame):
+    """Вкладка «Настройки»: параметры программы + блок «О программе»."""
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.cfg = app.cfg
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        body.grid(row=0, column=0, sticky="nsew")
+        body.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(body, text=tr("Настройки", "Settings"), font=font(22, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(2, 2))
+        ctk.CTkLabel(body, text=tr("Параметры программы и сведения о приложении.",
+                                   "Program options and information about the app."),
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 6))
+
+        # ---- параметры (список строк: слева подпись, справа контрол) ----
+        section_head(body, tr("Основные", "General")).grid(
+            row=2, column=0, sticky="w", pady=(18, 8))
+        opt = Card(body)
+        opt.grid(row=3, column=0, sticky="ew")
+        opt.grid_columnconfigure(0, weight=1)
+
+        # папка для прошивок
+        _fr, left, right = self._row(opt, tr("Папка для прошивок", "Firmware folder"),
+                                     tr("Куда скачивать и где искать файлы .ipsw.",
+                                        "Where .ipsw files are downloaded and looked up."), first=True)
+        secondary_button(right, tr("Выбрать", "Choose"), self.choose_folder, width=120).pack()
+        self.folder_chip = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=8)
+        self.folder_chip.pack(anchor="w", fill="x", pady=(10, 0))
+        self.folder_val = ctk.CTkLabel(self.folder_chip, text="", font=font(11), text_color=MUTED,
+                                       anchor="w", justify="left", wraplength=360)
+        self.folder_val.pack(anchor="w", fill="x", padx=10, pady=6)
+
+        # язык
+        _fr, left, right = self._row(opt, tr("Язык", "Language"),
+                                     tr("Язык интерфейса программы.", "Interface language."))
+        self.lang_seg = ctk.CTkSegmentedButton(right, values=["RU", "EN"], command=self.app.set_language,
+                                               font=font(12), fg_color=BORDER, unselected_color=BORDER,
+                                               text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
+                                               width=120, height=32)
+        self.lang_seg.set("EN" if get_lang() == "en" else "RU")
+        self.lang_seg.pack()
+
+        # тема
+        _fr, left, right = self._row(opt, tr("Оформление", "Appearance"),
+                                     tr("Светлая, тёмная или как в системе.",
+                                        "Light, dark or follow the system."))
+        self.theme_seg = ctk.CTkSegmentedButton(
+            right, values=[tr("Авто", "Auto"), tr("Светлая", "Light"), tr("Тёмная", "Dark")],
+            command=self.app.set_theme, font=font(12), fg_color=BORDER, unselected_color=BORDER,
+            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
+        self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"), self.app._theme_labels["system"]))
+        self.theme_seg.pack()
+
+        # автообновление
+        _fr, left, right = self._row(opt, tr("Проверять обновления", "Check for updates"),
+                                     tr("Искать новую версию при запуске программы.",
+                                        "Look for a new version when the program starts."))
+        self.auto_var = ctk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
+        ctk.CTkSwitch(right, text="", variable=self.auto_var, command=self.toggle_auto_update,
+                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
+                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+
+        # проверить сейчас
+        _fr, left, right = self._row(opt, tr("Текущая версия", "Current version"), f"v{__version__}")
+        secondary_button(right, tr("Проверить сейчас", "Check now"),
+                         lambda: self.app._check_update(silent=False), width=150).pack()
+
+        # ---- о программе ----
+        section_head(body, tr("О программе", "About")).grid(
+            row=4, column=0, sticky="w", pady=(20, 8))
+        about = Card(body)
+        about.grid(row=5, column=0, sticky="ew")
+        about.grid_columnconfigure(0, weight=1)
+        head = ctk.CTkFrame(about, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
+        head.grid_columnconfigure(1, weight=1)
+        try:
+            self._logo_img = tk.PhotoImage(file=asset_path("icon_256.png")).subsample(5, 5)  # 256 → ~51
+            tk.Label(head, image=self._logo_img, bd=0, highlightthickness=0,
+                     bg=CARD[0] if ctk.get_appearance_mode().lower() == "light" else CARD[1]).grid(
+                row=0, column=0, rowspan=2, padx=(0, 14))
+        except Exception:
+            pass
+        ctk.CTkLabel(head, text="iFlasher", font=font(20, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw")
+        ctk.CTkLabel(head, text=tr(f"Версия {__version__}", f"Version {__version__}"),
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="nw")
+
+        ctk.CTkLabel(about, text=about_intro(), font=font(13), text_color=TEXT, anchor="w",
+                     justify="left", wraplength=560).grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 8))
+        ctk.CTkLabel(about, text=about_legal(), font=font(11), text_color=MUTED, anchor="w",
+                     justify="left", wraplength=560).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 14))
+        ctk.CTkFrame(about, height=1, fg_color=BORDER).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 14))
+        section_head(about, tr("Другие проекты", "Other projects")).grid(
+            row=4, column=0, sticky="w", padx=18, pady=(0, 8))
+        cards = ctk.CTkFrame(about, fg_color="transparent")
+        cards.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 16))
+        cards.grid_columnconfigure(0, weight=1)
+        for i, (name, sub_ru, sub_en, url) in enumerate(OTHER_PROJECTS):
+            ProjectCard(cards, name, tr(sub_ru, sub_en), url).grid(row=i, column=0, sticky="ew", pady=4)
+
+        self._set_folder_label()
+
+    def _row(self, parent, title: str, subtitle: str = "", first: bool = False):
+        """Одна строка настройки: слева подпись (+пояснение), справа — место под контрол."""
+        if not first:
+            ctk.CTkFrame(parent, height=1, fg_color=BORDER).pack(fill="x", padx=18)
+        fr = ctk.CTkFrame(parent, fg_color="transparent")
+        fr.pack(fill="x", padx=18, pady=14)
+        fr.grid_columnconfigure(0, weight=1)
+        left = ctk.CTkFrame(fr, fg_color="transparent")
+        left.grid(row=0, column=0, sticky="ew")
+        ctk.CTkLabel(left, text=title, font=font(13, True), text_color=TEXT, anchor="w").pack(anchor="w")
+        if subtitle:
+            ctk.CTkLabel(left, text=subtitle, font=font(11), text_color=MUTED, anchor="w",
+                         justify="left", wraplength=400).pack(anchor="w", pady=(3, 0))
+        right = ctk.CTkFrame(fr, fg_color="transparent")
+        right.grid(row=0, column=1, sticky="e", padx=(16, 0))
+        return fr, left, right
+
+    def _set_folder_label(self) -> None:
+        folder = self.cfg.get("library", "")
+        if not folder:
+            self.folder_chip.configure(fg_color=BADGE["warn"][0])
+            self.folder_val.configure(text=tr("папка не выбрана", "no folder selected"),
+                                      text_color=BADGE["warn"][1])
+        else:
+            self.folder_chip.configure(fg_color=ACCENT_SOFT)
+            self.folder_val.configure(text=folder, text_color=MUTED)
+
+    def choose_folder(self) -> None:
+        folder = filedialog.askdirectory(title=tr("Папка с прошивками .ipsw", "Folder with .ipsw firmware"))
+        if folder:
+            self.cfg["library"] = folder
+            save_config(self.cfg)
+            self._set_folder_label()
+            # подхватим папку на вкладке «Прошивка», если она уже построена
+            fw = getattr(self.app, "fw_page", None)
+            if fw is not None and hasattr(fw, "set_folder_label"):
+                try:
+                    fw.set_folder_label(folder)
+                except tk.TclError:
+                    pass
+
+    def toggle_auto_update(self) -> None:
+        self.cfg["auto_update"] = bool(self.auto_var.get())
+        save_config(self.cfg)
+
+    def on_show(self) -> None:
+        self._set_folder_label()
+        try:
+            self.lang_seg.set("EN" if get_lang() == "en" else "RU")
+            self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"),
+                                                          self.app._theme_labels["system"]))
+        except tk.TclError:
+            pass
+
+
 # ---------- окно ----------
 
-TAB_KEYS = ["device", "fw", "battery"]
-TAB_ICONS = {"device": "phone", "fw": "download", "multi": "layers", "battery": "battery"}
+TAB_KEYS = ["device", "fw", "battery", "settings"]
+TAB_ICONS = {"device": "phone", "fw": "download", "multi": "layers", "battery": "battery",
+             "settings": "gear"}
 
 
 def _tab_label(key: str) -> str:
     return {"device": tr("Устройство", "Device"), "fw": tr("Прошивка", "Firmware"),
-            "multi": tr("Несколько", "Several"), "battery": tr("Аккумулятор", "Battery")}[key]
+            "multi": tr("Несколько", "Several"), "battery": tr("Аккумулятор", "Battery"),
+            "settings": tr("Настройки", "Settings")}[key]
 
 
 class App(ctk.CTk):
@@ -2644,14 +2768,13 @@ class App(ctk.CTk):
                               "dark": tr("Тёмная", "Dark")}
         theme.set(self._theme_labels.get(self.cfg.get("theme"), self._theme_labels["system"]))
         theme.pack(side="right", padx=16)
+        self.theme_switch = theme
         self.lang_switch = ctk.CTkSegmentedButton(top, values=["RU", "EN"], command=self.set_language,
                                                   font=font(11), fg_color=BORDER, unselected_color=BORDER,
                                                   text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
                                                   height=30, width=90)
         self.lang_switch.set("EN" if get_lang() == "en" else "RU")
         self.lang_switch.pack(side="right", padx=(0, 4))
-        link_button(top, tr("О программе", "About"), lambda: AboutDialog(self)).pack(
-            side="right", padx=(0, 4))
 
         # плашка «доступно обновление» (скрыта, пока не найдём новую версию)
         self.update_bar = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=0, height=40)
@@ -2690,13 +2813,16 @@ class App(ctk.CTk):
         self.device_page = DevicePage(content, self)
         self.flash_page = FlashPage(content, self)   # создаёт self.fw_page и self.multi_page
         self.battery_page = BatteryPage(content, self)
-        self.pages = {"device": self.device_page, "fw": self.flash_page, "battery": self.battery_page}
+        self.settings_page = SettingsPage(content, self)
+        self.pages = {"device": self.device_page, "fw": self.flash_page,
+                      "battery": self.battery_page, "settings": self.settings_page}
         for p in self.pages.values():
             p.grid(row=0, column=0, sticky="nsew")
 
         self.show_page("device")
         self.after(500, self.refresh_device)
-        self.after(1500, lambda: self._check_update(silent=True))
+        if self.cfg.get("auto_update", True):
+            self.after(1500, lambda: self._check_update(silent=True))
 
     def set_language(self, value: str) -> None:
         lang = "en" if value == "EN" else "ru"
@@ -2729,6 +2855,8 @@ class App(ctk.CTk):
         self.pages[key].tkraise()
         if key == "fw":
             self.flash_page.on_show()
+        elif key == "settings":
+            self.settings_page.on_show()
         for k, b in self.nav.items():
             b.set_active(k == key)
 
@@ -2815,6 +2943,15 @@ class App(ctk.CTk):
         ctk.set_appearance_mode(mode)
         self.cfg["theme"] = mode
         save_config(self.cfg)
+        # синхронизируем оба переключателя темы (верхняя панель и вкладка «Настройки»)
+        label = self._theme_labels.get(mode, self._theme_labels["system"])
+        for seg in (getattr(self, "theme_switch", None),
+                    getattr(getattr(self, "settings_page", None), "theme_seg", None)):
+            try:
+                if seg is not None and seg.get() != label:
+                    seg.set(label)
+            except tk.TclError:
+                pass
         self.after(50, self._refresh_canvases)  # канвас-иконки/телефон не слышат смену темы
         self.after(50, self._apply_logo)
 
