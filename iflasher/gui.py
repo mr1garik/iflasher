@@ -10,6 +10,7 @@ import math
 import os
 import queue
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -381,22 +382,27 @@ class Icon(ctk.CTkCanvas):
 
         n = self.name
         if n == "phone":
-            RR(S * 0.3, p * 0.7, S * 0.7, S - p * 0.7, S * 0.08)
-            L(S * 0.44, S - p, S * 0.56, S - p)
+            # Корпус телефона со скруглением и чёрточкой-«домой».
+            RR(S * 0.31, S * 0.12, S * 0.69, S * 0.88, S * 0.12)
+            L(S * 0.44, S * 0.78, S * 0.56, S * 0.78)
         elif n == "download":
-            L(S / 2, p * 0.8, S / 2, S * 0.62)
-            L(S * 0.34, S * 0.46, S / 2, S * 0.62, S * 0.66, S * 0.46)
-            L(p, S - p * 0.9, S - p, S - p * 0.9)
+            L(S / 2, S * 0.17, S / 2, S * 0.60)
+            L(S * 0.33, S * 0.44, S / 2, S * 0.61, S * 0.67, S * 0.44)
+            L(S * 0.26, S * 0.82, S * 0.74, S * 0.82)
         elif n == "layers":
             L(S / 2, p * 0.75, S - p * 0.7, S * 0.4, S / 2, S * 0.56, p * 0.7, S * 0.4, S / 2, p * 0.75)
             L(p * 0.7, S * 0.58, S / 2, S * 0.74, S - p * 0.7, S * 0.58)
             L(p * 0.7, S * 0.74, S / 2, S * 0.9, S - p * 0.7, S * 0.74)
         elif n == "battery":
-            RR(p * 0.8, S * 0.35, S * 0.82, S * 0.65, S * 0.05)
-            c.create_rectangle(S * 0.85, S * 0.45, S * 0.92, S * 0.55, fill=col, outline="")
+            # Корпус из прямых линий (Tk рисует их ровно) + клемма + уровень заряда.
+            RR(S * 0.12, S * 0.34, S * 0.80, S * 0.66, S * 0.07)
+            c.create_rectangle(S * 0.83, S * 0.44, S * 0.90, S * 0.56, fill=col, outline="")
+            c.create_rectangle(S * 0.19, S * 0.41, S * 0.52, S * 0.59, fill=col, outline="")
         elif n == "refresh":
-            c.create_arc(p, p, S - p, S - p, start=50, extent=265, outline=col, width=w, style="arc")
-            L(S - p * 1.15, p * 0.75, S - p * 0.7, p * 1.15, S - p * 1.45, p * 1.35)
+            c.create_arc(p, p, S - p, S - p, start=55, extent=250, outline=col, width=w, style="arc")
+            # Наконечник стрелки на конце дуги (вверху справа).
+            ex, ey = S * 0.73, S * 0.19
+            L(ex - S * 0.14, ey, ex, ey, ex, ey + S * 0.14)
         elif n == "info":
             O(p, p, S - p, S - p)
             c.create_oval(S / 2 - w * 0.7, S * 0.33 - w * 0.7, S / 2 + w * 0.7, S * 0.33 + w * 0.7,
@@ -409,13 +415,15 @@ class Icon(ctk.CTkCanvas):
             L(S / 2, p, S / 2, S - p)
             L(p, S / 2, S - p, S / 2)
         elif n == "gear":
-            # «ползунки настроек» — три линии с кружком-регулятором на каждой
-            kr = max(2, S * 0.1)
-            for ry, kx in ((0.3, 0.66), (0.52, 0.38), (0.74, 0.6)):
+            # «Регуляторы»: две горизонтальные рейки со сплошными ползунками-ручками.
+            kw, kh = S * 0.15, S * 0.26
+            for ry, kx in ((0.36, 0.66), (0.64, 0.38)):
                 y = S * ry
-                L(p, y, S - p, y)
+                L(S * 0.16, y, S * 0.84, y)
                 xx = S * kx
-                c.create_oval(xx - kr, y - kr, xx + kr, y + kr, fill=bg, outline=col, width=w)
+                RR(xx - kw / 2, y - kh / 2, xx + kw / 2, y + kh / 2, S * 0.05)
+                c.create_rectangle(xx - kw / 2 + w / 2, y - kh / 2 + w / 2,
+                                   xx + kw / 2 - w / 2, y + kh / 2 - w / 2, fill=col, outline="")
 
 
 def _rr_pts(x1, y1, x2, y2, r):
@@ -3202,6 +3210,20 @@ class SettingsPage(ctk.CTkFrame):
         self.folder_val = ctk.CTkLabel(self.folder_chip, text="", font=font(11), text_color=MUTED,
                                        anchor="w", justify="left", wraplength=360)
         self.folder_val.pack(anchor="w", fill="x", padx=10, pady=6)
+        self.folder_open = link_button(left, tr("Открыть папку", "Open folder"), self._open_folder)
+        self.folder_open.pack(anchor="w", pady=(6, 0))
+
+        # источник прошивок (откуда берутся файлы)
+        _fr, left, right = self._row(opt, tr("Источник прошивок", "Firmware source"),
+                                     tr("Список версий — из каталога ipsw.me; сами файлы .ipsw "
+                                        "скачиваются напрямую с серверов Apple и подписаны Apple. "
+                                        "Можно и просто положить свои .ipsw в папку выше — "
+                                        "программа их найдёт.",
+                                        "The version list comes from the ipsw.me catalog; the .ipsw "
+                                        "files themselves are downloaded straight from Apple's servers "
+                                        "and signed by Apple. You can also drop your own .ipsw files "
+                                        "into the folder above — the app will find them."))
+        Badge(right, tr("Apple + ipsw.me", "Apple + ipsw.me"), "info").pack()
 
         # язык
         _fr, left, right = self._row(opt, tr("Язык", "Language"),
@@ -3297,9 +3319,25 @@ class SettingsPage(ctk.CTkFrame):
             self.folder_chip.configure(fg_color=BADGE["warn"][0])
             self.folder_val.configure(text=tr("папка не выбрана", "no folder selected"),
                                       text_color=BADGE["warn"][1])
+            self.folder_open.pack_forget()
         else:
             self.folder_chip.configure(fg_color=ACCENT_SOFT)
             self.folder_val.configure(text=folder, text_color=MUTED)
+            self.folder_open.pack(anchor="w", pady=(6, 0))
+
+    def _open_folder(self) -> None:
+        folder = self.cfg.get("library", "")
+        if not folder:
+            return self.choose_folder()
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(folder)  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception:  # noqa: BLE001
+            pass
 
     def choose_folder(self) -> None:
         folder = filedialog.askdirectory(title=tr("Папка с прошивками .ipsw", "Folder with .ipsw firmware"))
