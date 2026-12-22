@@ -1283,9 +1283,27 @@ class FirmwarePage(ctk.CTkFrame):
         self.list.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
         self.list.grid_columnconfigure(0, weight=1)
 
+        # герой-карточка выбранной версии — крупно видно, что именно ставим
+        self.hero = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=14,
+                                 border_width=1, border_color=BORDER)
+        self.hero.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self.hero.grid_columnconfigure(2, weight=1)
+        hbox = ctk.CTkFrame(self.hero, width=46, height=46, corner_radius=12, fg_color=ACCENT)
+        hbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=14)
+        hbox.grid_propagate(False)
+        Icon(hbox, "download", 24, "on_accent", bg=ACCENT).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(self.hero, text=tr("К установке", "To install"), font=font(11, True),
+                     text_color=MUTED, anchor="w").grid(row=0, column=1, columnspan=2, sticky="sw", pady=(14, 0))
+        self.hero_ver = ctk.CTkLabel(self.hero, text="—", font=font(22, True), text_color=ACCENT, anchor="w")
+        self.hero_ver.grid(row=1, column=1, sticky="nw", pady=(0, 14))
+        self.hero_meta = ctk.CTkLabel(self.hero, text="", font=font(12), text_color=MUTED, anchor="w")
+        self.hero_meta.grid(row=1, column=2, sticky="w", padx=(14, 0), pady=(0, 14))
+        self.hero_badges = ctk.CTkFrame(self.hero, fg_color="transparent")
+        self.hero_badges.grid(row=0, column=3, rowspan=2, padx=16)
+
         # действия
         act = ctk.CTkFrame(self, fg_color="transparent")
-        act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        act.grid(row=4, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(0, weight=1)
         self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
                                           lambda: self.flash(Mode.UPDATE))
@@ -1294,7 +1312,7 @@ class FirmwarePage(ctk.CTkFrame):
                                           lambda: self.flash(Mode.ERASE), danger=True, width=210)
         self.erase_btn.grid(row=0, column=1, padx=(8, 0))
         row2 = ctk.CTkFrame(self, fg_color="transparent")
-        row2.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
         link_button(row2, tr("Выйти из Recovery", "Exit Recovery"), self.do_exit_recovery).pack(side="left")
         link_button(row2, "DFU", lambda: InfoDialog(self, tr("Режим DFU", "DFU mode"), dfu_guide())).pack(side="left")
@@ -1303,7 +1321,7 @@ class FirmwarePage(ctk.CTkFrame):
                         font=font(12), checkbox_width=18, checkbox_height=18, corner_radius=4,
                         fg_color=ACCENT, hover_color=ACCENT_HOVER, text_color=TEXT).pack(side="right")
         self.status = ctk.CTkLabel(self, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.status.grid(row=5, column=0, sticky="ew")
+        self.status.grid(row=6, column=0, sticky="ew")
 
         # прогресс
         self.prog = Card(self)
@@ -1378,7 +1396,7 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.configure(state="normal")
             self.log.delete("1.0", "end")
             self.log.configure(state="disabled")
-            self.prog.grid(row=6, column=0, sticky="ew", pady=(10, 0))
+            self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
         else:
             self.prog.grid_remove()
@@ -1497,8 +1515,11 @@ class FirmwarePage(ctk.CTkFrame):
              if not self.cfg.get("library") else
              primary_button(empty, tr("Скачать новейшую", "Download latest"), self.download_latest, width=200)).pack()
             self.selected = None
+            self.hero.grid_remove()
             return
+        self.hero.grid()
         newest = next((f for f in items if signed and f.build in signed), None)
+        self._newest = newest
         for i, fw in enumerate(items):
             row = self._make_row(fw, None if signed is None else fw.build in signed, fw is newest, i)
             row.grid(row=i, column=0, sticky="ew", pady=1)
@@ -1540,6 +1561,30 @@ class FirmwarePage(ctk.CTkFrame):
             r.configure(fg_color=ACCENT_SOFT if r is row else base,
                         border_width=1 if r is row else 0, border_color=ACCENT)
         self.selected = fw
+        self._update_hero(fw)
+
+    def _update_hero(self, fw: IpswInfo) -> None:
+        self.hero_ver.configure(text=f"iOS {fw.version}")
+        models = sorted({model_name(t) for t in fw.product_types})
+        models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
+        meta = f"{tr('Сборка', 'Build')} {fw.build}  ·  {human_size(fw.size)}"
+        if models_text:
+            meta += f"  ·  {models_text}"
+        self.hero_meta.configure(text=meta)
+        for w in self.hero_badges.winfo_children():
+            w.destroy()
+        signed = self.app.signed
+        sg = None if signed is None else fw.build in signed
+        if is_cached(fw):
+            Badge(self.hero_badges, tr("⚡ скачана", "⚡ cached"), "ok").pack(side="left", padx=2)
+        if fw is getattr(self, "_newest", None):
+            Badge(self.hero_badges, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=2)
+        if sg is None:
+            Badge(self.hero_badges, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=2)
+        elif sg:
+            Badge(self.hero_badges, tr("✓ можно ставить", "✓ installable"), "ok").pack(side="left", padx=2)
+        else:
+            Badge(self.hero_badges, tr("не подписана", "not signed"), "bad").pack(side="left", padx=2)
 
     # --- скачивание ---
     def download_latest(self) -> None:
@@ -2818,7 +2863,7 @@ class MultiRow(Card):
         self.dev = dev
         self.firmwares = firmwares
         self._on_change = on_change
-        self.grid_columnconfigure(1, weight=1)
+        self.grid_columnconfigure(2, weight=1)
 
         # отметка «участвует»
         self.include = ctk.BooleanVar(value=bool(firmwares))
@@ -2826,18 +2871,24 @@ class MultiRow(Card):
                                   checkbox_width=20, checkbox_height=20, corner_radius=5,
                                   fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
                                   border_color=BORDER, command=self._changed)
-        self.cb.grid(row=0, column=0, rowspan=4, padx=(14, 8), pady=12)
+        self.cb.grid(row=0, column=0, rowspan=4, padx=(14, 4), pady=12)
+
+        # аватар-иконка телефона
+        avatar = ctk.CTkFrame(self, width=38, height=38, corner_radius=10, fg_color=ACCENT_SOFT)
+        avatar.grid(row=0, column=1, rowspan=4, padx=(4, 12), pady=12)
+        avatar.grid_propagate(False)
+        Icon(avatar, "phone", 20, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
 
         # модель + ECID + прогресс + статус (левая колонка)
         ctk.CTkLabel(self, text=model_name(dev.product_type), font=font(13, True), text_color=TEXT,
-                     anchor="w").grid(row=0, column=1, sticky="w", padx=(0, 10), pady=(12, 0))
+                     anchor="w").grid(row=0, column=2, sticky="w", padx=(0, 10), pady=(12, 0))
         ctk.CTkLabel(self, text=f"ECID {dev.ecid_hex}" if dev.ecid_hex else tr("без ECID", "no ECID"),
-                     font=font(10), text_color=MUTED, anchor="w").grid(row=1, column=1, sticky="w", padx=(0, 10))
+                     font=font(10), text_color=MUTED, anchor="w").grid(row=1, column=2, sticky="w", padx=(0, 10))
         self.bar = ctk.CTkProgressBar(self, height=6, corner_radius=3, progress_color=ACCENT)
         self.bar.set(0)
-        self.bar.grid(row=2, column=1, sticky="ew", padx=(0, 10), pady=(6, 2))
+        self.bar.grid(row=2, column=2, sticky="ew", padx=(0, 10), pady=(6, 2))
         self.status = ctk.CTkLabel(self, text=tr("Готов", "Ready"), font=font(11), text_color=MUTED, anchor="w")
-        self.status.grid(row=3, column=1, sticky="w", padx=(0, 10), pady=(0, 12))
+        self.status.grid(row=3, column=2, sticky="w", padx=(0, 10), pady=(0, 12))
 
         # СВОЯ прошивка
         self.fw_by_label: dict[str, IpswInfo] = {self._label(f): f for f in firmwares}
@@ -2846,7 +2897,7 @@ class MultiRow(Card):
                                          fg_color=CARD, button_color=CARD, text_color=TEXT,
                                          dropdown_fg_color=CARD, dropdown_text_color=TEXT,
                                          command=lambda _v: self._changed())
-        self.fw_menu.grid(row=0, column=2, rowspan=4, padx=6)
+        self.fw_menu.grid(row=0, column=3, rowspan=4, padx=6)
 
         # СВОЁ действие
         self.act_by_label: dict[str, Mode] = {tr("Обновить", "Update"): Mode.UPDATE,
@@ -2856,11 +2907,11 @@ class MultiRow(Card):
                                           dropdown_fg_color=CARD, dropdown_text_color=TEXT,
                                           command=lambda _v: self._changed())
         self.act_menu.set(tr("Обновить", "Update"))
-        self.act_menu.grid(row=0, column=3, rowspan=4, padx=6)
+        self.act_menu.grid(row=0, column=4, rowspan=4, padx=6)
 
         self.badge = Badge(self, tr("готов", "ready") if firmwares else tr("нет прошивки", "no firmware"),
                            "info" if firmwares else "warn")
-        self.badge.grid(row=0, column=4, rowspan=4, padx=(6, 14))
+        self.badge.grid(row=0, column=5, rowspan=4, padx=(6, 14))
 
         if not firmwares:
             self.cb.configure(state="disabled")
@@ -2952,6 +3003,26 @@ class MultiPage(ctk.CTkFrame):
         self.list.grid(row=2, column=0, sticky="nsew")
         self.list.grid_columnconfigure(0, weight=1)
 
+        # пустое состояние — когда телефонов нет
+        self.empty = Card(self)
+        self.empty.grid(row=2, column=0, sticky="nsew")
+        self.empty.grid_columnconfigure(0, weight=1)
+        self.empty.grid_rowconfigure((0, 5), weight=1)
+        ebox = ctk.CTkFrame(self.empty, width=84, height=84, corner_radius=42, fg_color=ACCENT_SOFT)
+        ebox.grid(row=1, column=0, pady=(0, 4))
+        ebox.grid_propagate(False)
+        Icon(ebox, "phone", 40, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(self.empty, text=tr("Телефоны не найдены", "No phones found"),
+                     font=font(16, True), text_color=TEXT).grid(row=2, column=0)
+        ctk.CTkLabel(self.empty, text=tr("Подключите несколько iPhone — лучше через USB-хаб с питанием, "
+                                         "разблокированные, с ответом «Доверять».",
+                                         "Connect several iPhones — ideally via a powered USB hub, "
+                                         "unlocked, with \u00abTrust\u00bb tapped."),
+                     font=font(12), text_color=MUTED, justify="center", wraplength=420).grid(
+            row=3, column=0, pady=(4, 14))
+        primary_button(self.empty, tr("Найти телефоны", "Find phones"), self.refresh, width=180).grid(row=4, column=0)
+        self.empty.grid_remove()
+
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(1, weight=1)
@@ -2981,6 +3052,12 @@ class MultiPage(ctk.CTkFrame):
         for w in self.list.winfo_children():
             w.destroy()
         self.rows = {}
+        if not devs and not self.busy:
+            self.list.grid_remove()
+            self.empty.grid()
+        else:
+            self.empty.grid_remove()
+            self.list.grid()
         for i, d in enumerate(devs):
             fits = for_device(pool, d.product_type) if d.product_type else list(pool)
             row = MultiRow(self.list, d, fits, on_change=self.update_info)
@@ -3012,11 +3089,8 @@ class MultiPage(ctk.CTkFrame):
             else tr("Докачать прошивки", "Get firmware"),
             state="normal" if (miss and not self.busy) else "disabled")
         if n == 0:
-            self.info.configure(text=tr("Телефоны не найдены. Подключите несколько iPhone (лучше через USB-хаб "
-                                        "с питанием, разблокированные, с ответом «Доверять») и нажмите "
-                                        "«Найти телефоны».",
-                                        "No phones found. Connect several iPhones (ideally via a powered USB hub, "
-                                        "unlocked, with \u00abTrust\u00bb tapped) and press \u00abFind phones\u00bb."))
+            # пустое состояние показывает карточка self.empty — текст тут не нужен
+            self.info.configure(text="")
         elif not pool:
             self.info.configure(text=tr(f"Найдено телефонов: {n}. Нет доступных прошивок — добавьте .ipsw или "
                                         "скачайте iOS на вкладке «Прошивка», затем вернитесь сюда.",
