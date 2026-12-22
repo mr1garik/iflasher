@@ -564,6 +564,22 @@ class StatusDot(ctk.CTkLabel):
         self.configure(text_color=BADGE.get(kind, BADGE["info"])[1])
 
 
+class StatTile(ctk.CTkFrame):
+    """Плитка-показатель: мелкая подпись сверху, крупное значение снизу."""
+
+    def __init__(self, master, label: str = "", value: str = "—") -> None:
+        super().__init__(master, fg_color=CARD, corner_radius=14, border_width=1, border_color=BORDER)
+        self.grid_columnconfigure(0, weight=1)
+        self.lbl = ctk.CTkLabel(self, text=label, font=font(11), text_color=MUTED, anchor="w")
+        self.lbl.grid(row=0, column=0, sticky="w", padx=14, pady=(12, 0))
+        self.val = ctk.CTkLabel(self, text=value, font=font(19, True), text_color=TEXT, anchor="w")
+        self.val.grid(row=1, column=0, sticky="w", padx=14, pady=(1, 13))
+
+    def set(self, label: str, value: str, kind: Optional[str] = None) -> None:
+        self.lbl.configure(text=label)
+        self.val.configure(text=value, text_color=BADGE.get(kind, BADGE["info"])[1] if kind else TEXT)
+
+
 class InfoDialog(ctk.CTkToplevel):
     def __init__(self, master, title: str, text: str) -> None:
         super().__init__(master)
@@ -952,18 +968,31 @@ class DevicePage(ctk.CTkFrame):
         left.configure(width=280)
         left.grid_propagate(False)
 
-        # правая плотная таблица
+        # правая часть: ряд плиток-показателей + плотная таблица
         right = ctk.CTkFrame(self, fg_color="transparent")
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
+
+        self.tiles = ctk.CTkFrame(right, fg_color="transparent")
+        self.tiles.grid(row=0, column=0, sticky="new", pady=(0, 12))
+        self.tiles.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="t")
+        self.tile_ios = StatTile(self.tiles, "iOS")
+        self.tile_ios.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.tile_disk = StatTile(self.tiles, tr("Память", "Storage"))
+        self.tile_disk.grid(row=0, column=1, sticky="ew", padx=6)
+        self.tile_batt = StatTile(self.tiles, tr("Заряд", "Battery"))
+        self.tile_batt.grid(row=0, column=2, sticky="ew", padx=6)
+        self.tile_mode = StatTile(self.tiles, tr("Режим", "Mode"))
+        self.tile_mode.grid(row=0, column=3, sticky="ew", padx=(6, 0))
+
         self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
-        self.info.grid(row=0, column=0, sticky="new")
+        self.info.grid(row=1, column=0, sticky="new")
         self.hint = ctk.CTkLabel(right, text="", font=font(12), text_color=MUTED, anchor="w",
                                  wraplength=560, justify="left")
-        self.hint.grid(row=1, column=0, sticky="nw", pady=10)
+        self.hint.grid(row=2, column=0, sticky="nw", pady=10)
         # экран-приветствие виден, пока телефон не подключён
         self.welcome = self._build_welcome(right)
-        self.welcome.grid(row=0, column=0, rowspan=2, sticky="nsew")
+        self.welcome.grid(row=0, column=0, rowspan=3, sticky="nsew")
 
     def _build_welcome(self, master) -> ctk.CTkFrame:
         w = ctk.CTkFrame(master, fg_color="transparent")
@@ -1016,11 +1045,25 @@ class DevicePage(ctk.CTkFrame):
             self.storage.grid_remove()
             self.info.grid_remove()
             self.hint.grid_remove()
+            self.tiles.grid_remove()
             self.welcome.grid()
             return
         self.welcome.grid_remove()
+        self.tiles.grid()
         self.info.grid()
         self.hint.grid()
+        # плитки-показатели
+        self.tile_ios.set("iOS", d.ios_version or "—")
+        self.tile_disk.set(tr("Память", "Storage"),
+                           human_size(d.disk_capacity) if d.disk_capacity else "—")
+        if d.battery_level is not None:
+            self.tile_batt.set(tr("Заряд", "Battery"), f"{d.battery_level}%",
+                               "ok" if d.battery_level >= 30 else "bad")
+        else:
+            self.tile_batt.set(tr("Заряд", "Battery"), "—")
+        self.tile_mode.set(tr("Режим", "Mode"),
+                           tr("Обычный", "Normal") if d.mode == "Normal" else d.mode,
+                           "ok" if d.mode == "Normal" else "warn")
         self.phone.render(d.product_type, f"iOS {d.ios_version}" if d.ios_version else "", connected=True)
         mname = model_name(d.product_type)
         title = d.name or mname
@@ -2396,7 +2439,7 @@ class BatteryPage(ctk.CTkFrame):
         self.last_ioreg: dict = {}
         self._before: Optional[BatteryReport] = None  # «старая» АКБ для сравнения при замене
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(4, weight=1)
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -2416,16 +2459,29 @@ class BatteryPage(ctk.CTkFrame):
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
         self.check_btn.grid(row=0, column=5, padx=(8, 0))
 
+        # ряд плиток-показателей (как на «Устройстве»)
+        self.tiles = ctk.CTkFrame(self, fg_color="transparent")
+        self.tiles.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.tiles.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="bt")
+        self.tile_health = StatTile(self.tiles, tr("Здоровье", "Health"))
+        self.tile_health.grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        self.tile_cycles = StatTile(self.tiles, tr("Циклы", "Cycles"))
+        self.tile_cycles.grid(row=0, column=1, sticky="ew", padx=6)
+        self.tile_temp = StatTile(self.tiles, tr("Температура", "Temperature"))
+        self.tile_temp.grid(row=0, column=2, sticky="ew", padx=6)
+        self.tile_pair = StatTile(self.tiles, tr("Привязка", "Pairing"))
+        self.tile_pair.grid(row=0, column=3, sticky="ew", padx=(6, 0))
+
         self.table = KVTable(self, tr("Показатели", "Readings"))
-        self.table.grid(row=1, column=0, sticky="ew")
+        self.table.grid(row=2, column=0, sticky="ew")
 
         # пустое состояние — пока не нажали «Проверить» (в строке результатов, под карточкой замены)
         self.empty = self._build_empty(self)
-        self.empty.grid(row=3, column=0, sticky="nsew")
+        self.empty.grid(row=4, column=0, sticky="nsew")
 
         # блок замены
         repl = Card(self)
-        repl.grid(row=2, column=0, sticky="ew", pady=10)
+        repl.grid(row=3, column=0, sticky="ew", pady=10)
         repl.grid_columnconfigure(0, weight=1)
         head = ctk.CTkFrame(repl, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 0))
@@ -2461,7 +2517,7 @@ class BatteryPage(ctk.CTkFrame):
         self.before_chip.grid(row=0, column=2, sticky="w", padx=10)
 
         self.findings = ctk.CTkScrollableFrame(self, fg_color="transparent", label_text="")
-        self.findings.grid(row=3, column=0, sticky="nsew")
+        self.findings.grid(row=4, column=0, sticky="nsew")
         self.findings.grid_columnconfigure(0, weight=1)
 
         self._show_empty(True)
@@ -2488,10 +2544,12 @@ class BatteryPage(ctk.CTkFrame):
         if empty:
             self.table.grid_remove()
             self.findings.grid_remove()
-            self.grid_rowconfigure(3, weight=1)
+            self.tiles.grid_remove()
+            self.grid_rowconfigure(4, weight=1)
             self.empty.grid()
         else:
             self.empty.grid_remove()
+            self.tiles.grid()
             self.table.grid()
             self.findings.grid()
 
@@ -2627,6 +2685,14 @@ class BatteryPage(ctk.CTkFrame):
                  PairingState.UNCERTAIN: (tr("Привязка не определена", "Pairing undetermined"), "info")}[state]
         self.pairing_badge.set(*badge)
         self.pairing_badge.grid(row=0, column=1, sticky="e")
+
+        # плитки-показатели
+        hv = r.health_percent
+        hkind = None if hv is None else ("ok" if hv >= 90 else "warn" if hv >= 80 else "bad")
+        self.tile_health.set(tr("Здоровье", "Health"), f(hv, "%"), hkind)
+        self.tile_cycles.set(tr("Циклы", "Cycles"), f(r.cycle_count))
+        self.tile_temp.set(tr("Температура", "Temperature"), f(r.temperature_c, " °C"))
+        self.tile_pair.set(tr("Привязка", "Pairing"), pairing_text, badge[1])
 
         for w in self.findings.winfo_children():
             w.destroy()
