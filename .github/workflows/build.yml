@@ -64,6 +64,7 @@ jobs:
             --icon iflasher/assets/icon.ico `
             --paths . --collect-submodules iflasher `
             --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL `
+            --collect-all tkinterdnd2 `
             --add-data "bin/windows;bin/windows" `
             --add-data "iflasher/assets;iflasher/assets" packaging/launch.py
       - name: Установщик
@@ -97,6 +98,7 @@ jobs:
             --icon iflasher/assets/icon.icns \
             --paths . --collect-submodules iflasher \
             --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL \
+            --collect-all tkinterdnd2 \
             --add-data "bin/macos:bin/macos" \
             --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
       - name: Образ .dmg

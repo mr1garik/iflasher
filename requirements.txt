@@ -1,4 +1,5 @@
 pymobiledevice3>=11.58
 customtkinter>=5.2
 pillow>=10
+tkinterdnd2>=0.4
 pytest>=8

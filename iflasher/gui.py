@@ -22,11 +22,20 @@ from typing import Any, Callable, Optional
 
 import customtkinter as ctk
 
+try:  # перетаскивание файлов — необязательная зависимость
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    HAVE_DND = True
+except Exception:  # noqa: BLE001 — без tkdnd просто нет drag&drop
+    DND_FILES = None
+    TkinterDnD = None
+    HAVE_DND = False
+
 from iflasher import __version__
 from iflasher import icons as _icons
 from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD, Level, PairingState,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
+from iflasher import history
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library, version_tuple
 from iflasher.catalog import fetch_firmwares, latest_signed
@@ -1309,13 +1318,13 @@ class DevicePage(ctk.CTkFrame):
         self.storage = ctk.CTkFrame(hero, fg_color="transparent")
         self.storage.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 10))
         self.storage.grid_columnconfigure(0, weight=1)
-        self.storage_lbl = ctk.CTkLabel(self.storage, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.storage_lbl.grid(row=0, column=0, sticky="w")
-        self.storage_bar = ctk.CTkProgressBar(self.storage, height=6, corner_radius=3, progress_color=ACCENT)
-        self.storage_bar.set(0)
-        self.storage_bar.grid(row=1, column=0, sticky="ew", pady=(4, 0))
-        self.storage_sub = ctk.CTkLabel(self.storage, text="", font=font(10), text_color=MUTED, anchor="w")
-        self.storage_sub.grid(row=2, column=0, sticky="w", pady=(2, 0))
+        self.storage_lbl = ctk.CTkLabel(self.storage, text="", font=font(11, True), text_color=TEXT, anchor="center")
+        self.storage_lbl.grid(row=0, column=0)
+        self.storage_ring = Ring(self.storage, 104)
+        self.storage_ring.grid(row=1, column=0, pady=(4, 2))
+        self.storage_sub = ctk.CTkLabel(self.storage, text="", font=font(10), text_color=MUTED,
+                                        anchor="center", justify="center")
+        self.storage_sub.grid(row=2, column=0)
         self.storage.grid_remove()
         # кнопки действий — внутри карточки, сразу под устройством
         self.quick = ctk.CTkFrame(hero, fg_color="transparent")
@@ -1688,11 +1697,13 @@ class DevicePage(ctk.CTkFrame):
         # полоса памяти
         if d.disk_capacity and d.disk_available is not None:
             used = d.disk_capacity - d.disk_available
-            self.storage_bar.set(max(0.0, min(1.0, used / d.disk_capacity)))
+            frac = max(0.0, min(1.0, used / d.disk_capacity))
+            scol = BADGE["bad"][1] if frac >= 0.9 else BADGE["warn"][1] if frac >= 0.75 else ACCENT
             self.storage_lbl.configure(text=tr("Память iPhone", "iPhone storage"))
+            self.storage_ring.set(frac, scol, f"{round(frac * 100)}%", tr("занято", "used"))
             self.storage_sub.configure(text=tr(
-                f"Занято {human_size(used)} · свободно {human_size(d.disk_available)} из {human_size(d.disk_capacity)}",
-                f"Used {human_size(used)} · free {human_size(d.disk_available)} of {human_size(d.disk_capacity)}"))
+                f"{human_size(used)} из {human_size(d.disk_capacity)}\nсвободно {human_size(d.disk_available)}",
+                f"{human_size(used)} of {human_size(d.disk_capacity)}\n{human_size(d.disk_available)} free"))
             self.storage.grid()
         else:
             self.storage.grid_remove()
@@ -1753,9 +1764,12 @@ class FirmwarePage(ctk.CTkFrame):
                                                                                           anchor="center")
         ctk.CTkLabel(add, text=tr("Добавить прошивку", "Add firmware"), font=font(16, True), text_color=TEXT,
                      anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
-        ctk.CTkLabel(add, text=tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
-                                  "Choose your own .ipsw file on the computer, or download the latest iOS "
-                                  "for the phone."),
+        add_desc = tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
+                      "Choose your own .ipsw file on the computer, or download the latest iOS for the phone.")
+        if getattr(app, "_dnd_ok", False):
+            add_desc += tr("\nИли перетащите файл .ipsw прямо в окно.",
+                           "\nOr drag an .ipsw file right into the window.")
+        ctk.CTkLabel(add, text=add_desc,
                      font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=300).grid(
             row=1, column=1, sticky="nw", pady=(2, 16))
         actions = ctk.CTkFrame(add, fg_color="transparent")
@@ -1766,6 +1780,7 @@ class FirmwarePage(ctk.CTkFrame):
             side="left", padx=4)
         secondary_button(actions, tr("Загрузить прошивки…", "Download firmware…"),
                          self.open_download_center, width=175).pack(side="left", padx=4)
+        self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # панель над таблицей
         bar = ctk.CTkFrame(self, fg_color="transparent")
@@ -1956,7 +1971,28 @@ class FirmwarePage(ctk.CTkFrame):
     def open_file(self) -> None:
         path = filedialog.askopenfilename(title=tr("Выберите файл прошивки", "Choose a firmware file"),
                                           filetypes=[(tr("Прошивка iOS", "iOS firmware"), "*.ipsw")])
-        if not path:
+        if path:
+            self.add_ipsw(path)
+
+    def _on_drop_ipsw(self, event) -> None:
+        """Обработка перетаскивания файлов в окно: берём первый .ipsw."""
+        try:
+            paths = list(self.tk.splitlist(event.data))
+        except tk.TclError:
+            paths = [event.data]
+        for p in paths:
+            if str(p).lower().endswith(".ipsw"):
+                self.app.show_page("fw")
+                self.add_ipsw(p)
+                return
+        messagebox.showinfo(tr("Файл прошивки", "Firmware file"),
+                            tr("Перетащите файл .ipsw.", "Drag an .ipsw file."))
+
+    def add_ipsw(self, path: str) -> None:
+        """Добавляет файл .ipsw в список (из диалога или перетаскиванием)."""
+        if not str(path).lower().endswith(".ipsw"):
+            messagebox.showerror(tr("Файл прошивки", "Firmware file"),
+                                 tr("Нужен файл .ipsw.", "An .ipsw file is required."))
             return
         try:
             fw = inspect_ipsw(path)
@@ -2295,10 +2331,15 @@ class FirmwarePage(ctk.CTkFrame):
                       lambda line: self.bg.ui(self.write_log, line), cache, lambda: self.cancel_requested,
                       keep_cache=keep)
 
+        dev_name = d.name or model_name(d.product_type)
+        mode_key = "erase" if mode is Mode.ERASE else "update"
+
         def done(_):
             self.set_busy(False)
             self.status.configure(text=tr("Готово! Телефон перезагружается.", "Done! The phone is restarting."))
             self.render_list()
+            history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
+                           build=fw.build or "", mode=mode_key, result="ok")
             self.app.notify_done(tr("Прошивка завершена", "Flashing complete"),
                                  tr("iPhone перезагружается — дождитесь включения.",
                                     "The iPhone is restarting — wait for it to turn on."))
@@ -2308,6 +2349,8 @@ class FirmwarePage(ctk.CTkFrame):
         def fail(e):
             self.set_busy(False)
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
+            history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
+                           build=fw.build or "", mode=mode_key, result="error", detail=str(e)[:200])
             self.app.notify_done(tr("Прошивка не удалась", "Flashing failed"),
                                  tr("Произошла ошибка. Откройте программу для подробностей.",
                                     "An error occurred. Open the app for details."))
@@ -3210,8 +3253,9 @@ class BatteryPage(ctk.CTkFrame):
         link_button(bar, tr("Сообщение об АКБ", "Battery message"),
                     lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
                                        repair_guide())).grid(row=0, column=4)
+        link_button(bar, tr("Экспорт отчёта", "Export report"), self.export_report).grid(row=0, column=5)
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
-        self.check_btn.grid(row=0, column=5, padx=(8, 0))
+        self.check_btn.grid(row=0, column=6, padx=(8, 0))
 
         # прокручиваемое тело — чтобы плитки, карточка здоровья, таблица, блок
         # замены и находки помещались при любом размере окна
@@ -3364,6 +3408,134 @@ class BatteryPage(ctk.CTkFrame):
                                "новой батареи.",
                                f"Data saved:\n{path}\n\nGive the file to the programmer when writing "
                                "the new battery."))
+
+    # ---------- экспорт отчёта по устройству и аккумулятору ----------
+    def _report_sections(self, d, r):
+        """Список секций отчёта: [(заголовок, [(ключ, значение), ...]), ...]."""
+        mah = tr(" мА·ч", " mAh")
+        secs = []
+        if d:
+            title = d.name or model_name(d.product_type)
+            dev = [(tr("Название", "Name"), title),
+                   (tr("Модель", "Model"), model_name(d.product_type)),
+                   (tr("Идентификатор", "Identifier"), d.product_type or "—"),
+                   ("iOS", f"{d.ios_version or '—'}" + (f" ({d.build})" if d.build else "")),
+                   (tr("Режим", "Mode"), tr("Обычный", "Normal") if d.mode == "Normal" else (d.mode or "—")),
+                   (tr("Серийный номер", "Serial"), d.serial or "—"),
+                   ("ECID", str(d.ecid) if d.ecid else "—"),
+                   ("UDID", d.udid or "—"),
+                   (tr("Номер модели", "Model number"), d.model_number or "—"),
+                   (tr("Регион", "Region"), d.region or "—"),
+                   (tr("Активация", "Activation"),
+                    {"Activated": tr("Активирован", "Activated"),
+                     "Unactivated": tr("Не активирован", "Not activated")}.get(d.activation, d.activation or "—"))]
+            if d.disk_capacity and d.disk_available is not None:
+                used = d.disk_capacity - d.disk_available
+                dev.append((tr("Память", "Storage"), tr(
+                    f"занято {human_size(used)}, свободно {human_size(d.disk_available)} из {human_size(d.disk_capacity)}",
+                    f"used {human_size(used)}, free {human_size(d.disk_available)} of {human_size(d.disk_capacity)}")))
+            if d.battery_level is not None:
+                dev.append((tr("Заряд", "Charge"), f"{d.battery_level}%"))
+            secs.append((tr("Устройство", "Device"), dev))
+        if r:
+            hv = r.health_percent
+            hk = None if hv is None else ("ok" if hv >= 90 else "warn" if hv >= 80 else "bad")
+            verdict = {"ok": tr("хорошее", "good"), "warn": tr("среднее", "fair"),
+                       "bad": tr("требует замены", "replace soon")}.get(hk, tr("нет данных", "no data"))
+            bat = [(tr("Здоровье", "Health"),
+                    (f"{hv:.0f}% — {verdict}" if hv is not None else f"— ({verdict})"))]
+            if r.health_ios is not None and r.health_computed is not None:
+                bat.append((tr("iOS / расчёт", "iOS / estimate"),
+                            f"{r.health_ios:.0f}% / {r.health_computed:.0f}%"))
+            if r.full_charge_capacity and r.design_capacity:
+                bat.append((tr("Ёмкость", "Capacity"),
+                            f"{r.full_charge_capacity} / {r.design_capacity}{mah}"))
+            bat += [(tr("Циклы зарядки", "Charge cycles"),
+                     "—" if r.cycle_count is None else str(r.cycle_count)),
+                    (tr("Температура", "Temperature"),
+                     "—" if r.temperature_c is None else f"{r.temperature_c:.1f} °C"),
+                    (tr("Напряжение", "Voltage"),
+                     "—" if r.voltage_mv is None else f"{r.voltage_mv} {tr('мВ', 'mV')}"),
+                    (tr("Текущий заряд", "Level"),
+                     "—" if r.level_percent is None else f"{r.level_percent}%"),
+                    (tr("Серийный номер АКБ", "Battery serial"), r.battery_serial or "—")]
+            secs.append((tr("Аккумулятор", "Battery"), bat, hk))
+        return secs
+
+    def _report_text(self, d, r) -> str:
+        from datetime import datetime
+        lines = ["iFlasher — " + tr("отчёт по устройству", "device report"),
+                 datetime.now().strftime("%Y-%m-%d %H:%M"), ""]
+        for sec in self._report_sections(d, r):
+            lines.append(sec[0].upper())
+            lines.append("-" * len(sec[0]))
+            w = max((len(k) for k, _ in sec[1]), default=0)
+            for k, v in sec[1]:
+                lines.append(f"{k.ljust(w)}  {v}")
+            lines.append("")
+        return "\n".join(lines).rstrip() + "\n"
+
+    def _report_html(self, d, r) -> str:
+        from datetime import datetime
+        from html import escape
+        colmap = {"ok": "#1A8F4C", "warn": "#B26A00", "bad": "#C9372E"}
+        blocks = []
+        for sec in self._report_sections(d, r):
+            hk = sec[2] if len(sec) > 2 else None
+            accent = colmap.get(hk, "#E06231")
+            rows = "".join(
+                f'<tr><td class="k">{escape(str(k))}</td><td class="v">{escape(str(v))}</td></tr>'
+                for k, v in sec[1])
+            blocks.append(
+                f'<section><h2 style="border-color:{accent}">{escape(sec[0])}</h2>'
+                f'<table>{rows}</table></section>')
+        title = tr("Отчёт iFlasher", "iFlasher report")
+        gen = tr("Создано", "Generated")
+        return (
+            "<!DOCTYPE html><html lang=\"" + tr("ru", "en") + "\"><head>"
+            "<meta charset=\"utf-8\"><title>" + escape(title) + "</title>"
+            "<style>"
+            "body{font-family:'Noto Sans',system-ui,sans-serif;background:#F6F4F1;color:#211C18;"
+            "margin:0;padding:32px;line-height:1.5}"
+            ".wrap{max-width:720px;margin:0 auto}"
+            "h1{font-size:22px;margin:0 0 2px}.meta{color:#5F574F;font-size:13px;margin-bottom:24px}"
+            "section{background:#fff;border:1px solid #ECE6DE;border-radius:14px;padding:18px 20px;margin-bottom:16px}"
+            "h2{font-size:15px;margin:0 0 12px;padding-left:10px;border-left:3px solid #E06231}"
+            "table{width:100%;border-collapse:collapse;font-size:14px}"
+            "td{padding:5px 0;vertical-align:top;border-bottom:1px solid #F2EDE6}"
+            "tr:last-child td{border-bottom:0}"
+            ".k{color:#5F574F;width:42%}.v{font-weight:600}"
+            "footer{color:#9b9188;font-size:12px;margin-top:8px;text-align:center}"
+            "</style></head><body><div class=\"wrap\">"
+            "<h1>" + escape(title) + "</h1>"
+            "<div class=\"meta\">" + gen + ": " + datetime.now().strftime("%Y-%m-%d %H:%M") + "</div>"
+            + "".join(blocks) +
+            "<footer>iFlasher · github.com/mr1garik/iflasher</footer>"
+            "</div></body></html>")
+
+    def export_report(self) -> None:
+        d = getattr(self.app, "device", None)
+        r = self.last_report
+        if not d and not r:
+            messagebox.showinfo(tr("Отчёт", "Report"),
+                                tr("Сначала подключите устройство или нажмите «Проверить».",
+                                   "Connect a device or press \u00abCheck\u00bb first."))
+            return
+        base = (d.name if d and d.name else (model_name(d.product_type) if d else "iflasher"))
+        safe = re.sub(r"[^\w.-]+", "_", base).strip("_") or "iflasher"
+        default = f"iflasher-report-{safe}.html"
+        path = filedialog.asksaveasfilename(
+            title=tr("Сохранить отчёт", "Save report"), defaultextension=".html", initialfile=default,
+            filetypes=[("HTML", "*.html"), (tr("Текст", "Text"), "*.txt")])
+        if not path:
+            return
+        try:
+            text = self._report_text(d, r) if path.lower().endswith(".txt") else self._report_html(d, r)
+            Path(path).write_text(text, encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror(tr("Отчёт", "Report"), str(e))
+            return
+        messagebox.showinfo(tr("Готово", "Done"), tr(f"Отчёт сохранён:\n{path}", f"Report saved:\n{path}"))
 
     def _before_summary(self, r: BatteryReport) -> str:
         cyc = "—" if r.cycle_count is None else str(r.cycle_count)
@@ -3984,6 +4156,8 @@ class MultiPage(ctk.CTkFrame):
         flash_plans = [(dev, fw, mode) for _row, dev, fw, mode in plans]
         total = len(flash_plans)
         self._batch_total = total
+        # для журнала: ecid → (устройство, прошивка, режим); запись по факту завершения
+        self._batch_plans = {dev.ecid: (dev, fw, mode) for _row, dev, fw, mode in plans if dev.ecid}
         parallel = int(self.parallel.get())
         self._update_batch_summary()
 
@@ -4010,6 +4184,15 @@ class MultiPage(ctk.CTkFrame):
         row = self.rows.get(ecid)
         if row:
             row.on(kind, data)
+        if kind in ("done", "error", "skip"):
+            pl = getattr(self, "_batch_plans", {}).pop(ecid, None)
+            if pl:
+                dev, fw, mode = pl
+                history.record(device=dev.name or model_name(dev.product_type),
+                               identifier=dev.product_type or "", version=fw.version or "",
+                               build=fw.build or "", mode="erase" if mode is Mode.ERASE else "update",
+                               result="ok" if kind == "done" else kind,
+                               detail=str(data)[:200] if kind == "error" else "")
         if kind in ("progress", "done", "error", "skip"):
             self._update_batch_summary()
 
@@ -4443,17 +4626,115 @@ class SettingsPage(ctk.CTkFrame):
             pass
 
 
+class HistoryPage(ctk.CTkFrame):
+    """Журнал выполненных прошивок: дата, устройство, версия, режим, результат."""
+
+    def __init__(self, master, app: "App") -> None:
+        super().__init__(master, fg_color="transparent")
+        self.app = app
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(1, weight=1)
+
+        bar = ctk.CTkFrame(self, fg_color="transparent")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        bar.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(bar, text=tr("Журнал прошивок", "Flashing log"),
+                     font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
+        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=1, padx=(0, 4))
+        self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
+        self.clear_btn.grid(row=0, column=2)
+
+        self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.list.grid(row=1, column=0, sticky="nsew")
+        self.list.grid_columnconfigure(0, weight=1)
+
+    def _open_file(self) -> None:
+        p = history.HISTORY
+        if not p.exists():
+            messagebox.showinfo(tr("Журнал", "Log"), tr("Журнал пока пуст.", "The log is empty."))
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(p))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(p)])
+            else:
+                subprocess.Popen(["xdg-open", str(p)])
+        except OSError as e:
+            messagebox.showerror(tr("Журнал", "Log"), str(e))
+
+    def _clear(self) -> None:
+        if not messagebox.askyesno(tr("Очистить журнал", "Clear log"),
+                                   tr("Удалить все записи журнала?", "Delete all log entries?")):
+            return
+        history.clear()
+        self._rebuild()
+
+    def _rebuild(self) -> None:
+        for w in self.list.winfo_children():
+            w.destroy()
+        entries = history.load()
+        self.clear_btn.configure(state="normal" if entries else "disabled")
+        if not entries:
+            empty = Card(self.list)
+            empty.grid(row=0, column=0, sticky="ew", pady=4)
+            ctk.CTkLabel(empty, text=tr("Здесь появятся выполненные прошивки.",
+                                        "Completed flashes will appear here."),
+                         font=font(13), text_color=MUTED).pack(padx=18, pady=22)
+            return
+        mode_lbl = {"update": tr("Обновление", "Update"), "erase": tr("Сброс", "Erase")}
+        res_badge = {"ok": (tr("Готово", "Done"), "ok"),
+                     "error": (tr("Ошибка", "Error"), "bad"),
+                     "skip": (tr("Пропущено", "Skipped"), "info")}
+        for i, e in enumerate(entries):
+            self._row(i, e, mode_lbl, res_badge)
+
+    def _row(self, i, e, mode_lbl, res_badge) -> None:
+        from datetime import datetime
+        card = Card(self.list)
+        card.grid(row=i, column=0, sticky="ew", pady=4)
+        card.grid_columnconfigure(1, weight=1)
+        when = ""
+        try:
+            when = datetime.fromtimestamp(int(e.get("ts", 0))).strftime("%d.%m.%Y %H:%M")
+        except (ValueError, OSError, OverflowError):
+            when = "—"
+        dev = e.get("device") or e.get("identifier") or "—"
+        ver = e.get("version") or ""
+        build = e.get("build") or ""
+        verline = ver + (f" ({build})" if build else "")
+        mode = mode_lbl.get(e.get("mode", ""), e.get("mode", ""))
+        txt, kind = res_badge.get(e.get("result", "ok"), (e.get("result", ""), "info"))
+
+        left = ctk.CTkFrame(card, fg_color="transparent")
+        left.grid(row=0, column=0, columnspan=2, sticky="ew", padx=16, pady=(12, 2))
+        left.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(left, text=dev, font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=0, sticky="w")
+        Badge(left, txt, kind).grid(row=0, column=1, sticky="e")
+
+        sub = "  ·  ".join(p for p in (
+            when, verline, mode,
+            (e.get("detail") or "") if e.get("result") == "error" else "") if p)
+        ctk.CTkLabel(card, text=sub, font=font(12), text_color=MUTED, anchor="w",
+                     justify="left", wraplength=640).grid(
+            row=1, column=0, columnspan=2, sticky="w", padx=16, pady=(0, 12))
+
+    def on_show(self) -> None:
+        self._rebuild()
+
+
 # ---------- окно ----------
 
-TAB_KEYS = ["device", "fw", "battery", "settings"]
+TAB_KEYS = ["device", "fw", "battery", "log", "settings"]
 TAB_ICONS = {"device": "phone", "fw": "download", "multi": "layers", "battery": "battery",
-             "settings": "gear"}
+             "log": "check", "settings": "gear"}
 
 
 def _tab_label(key: str) -> str:
     return {"device": tr("Устройство", "Device"), "fw": tr("Прошивка", "Firmware"),
             "multi": tr("Несколько", "Several"), "battery": tr("Аккумулятор", "Battery"),
-            "settings": tr("Настройки", "Settings")}[key]
+            "log": tr("Журнал", "Log"), "settings": tr("Настройки", "Settings")}[key]
 
 
 class App(ctk.CTk):
@@ -4463,6 +4744,14 @@ class App(ctk.CTk):
         set_lang(self.cfg.get("lang", "ru"))
         ctk.set_appearance_mode({"light": "light", "dark": "dark"}.get(self.cfg.get("theme"), "system"))
         _apply_ui_scale(self.cfg.get("ui_scale", 1.0))
+        # перетаскивание .ipsw в окно — если установлен tkdnd (необязательно)
+        self._dnd_ok = False
+        if HAVE_DND:
+            try:
+                self.TkdndVersion = TkinterDnD._require(self)
+                self._dnd_ok = True
+            except Exception:  # noqa: BLE001
+                self._dnd_ok = False
         self.title("iFlasher")
         self._set_window_icon()
         self.geometry("1040x700")
@@ -4487,6 +4776,16 @@ class App(ctk.CTk):
     def _on_focus_out(self, _e=None) -> None:
         if _e is None or _e.widget is self:
             self._focused = False
+
+    def enable_ipsw_drop(self, widget, handler) -> None:
+        """Регистрирует виджет как цель перетаскивания файлов (если доступен tkdnd)."""
+        if not self._dnd_ok:
+            return
+        try:
+            widget.drop_target_register(DND_FILES)
+            widget.dnd_bind("<<Drop>>", handler)
+        except Exception:  # noqa: BLE001
+            pass
 
     def notify_done(self, title: str, body: str) -> None:
         """Сообщить о завершении длительной операции: если окно не активно —
@@ -4596,9 +4895,11 @@ class App(ctk.CTk):
         self.device_page = DevicePage(content, self)
         self.flash_page = FlashPage(content, self)   # создаёт self.fw_page и self.multi_page
         self.battery_page = BatteryPage(content, self)
+        self.log_page = HistoryPage(content, self)
         self.settings_page = SettingsPage(content, self)
         self.pages = {"device": self.device_page, "fw": self.flash_page,
-                      "battery": self.battery_page, "settings": self.settings_page}
+                      "battery": self.battery_page, "log": self.log_page,
+                      "settings": self.settings_page}
         for p in self.pages.values():
             p.grid(row=0, column=0, sticky="nsew")
 
@@ -4663,6 +4964,8 @@ class App(ctk.CTk):
             self.flash_page.on_show()
         elif key == "settings":
             self.settings_page.on_show()
+        elif key == "log":
+            self.log_page.on_show()
         for k, b in self.nav.items():
             b.set_active(k == key)
 
