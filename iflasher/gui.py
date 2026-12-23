@@ -1248,6 +1248,10 @@ class DevicePage(ctk.CTkFrame):
         left = Card(self)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
         left.grid_columnconfigure(0, weight=1)
+        # Строка-распорка снизу забирает лишнюю высоту окна, поэтому карточка
+        # телефона сжимается по содержимому, а кнопки остаются сразу под телефоном
+        # (не уезжают к низу и не прячутся на маленьком окне).
+        left.grid_rowconfigure(1, weight=1)
         # карточка телефона: устройство, память и кнопки действий — всё вместе,
         # чтобы кнопки были прямо у телефона, а не отрывались вниз
         hero = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=12)
@@ -1281,6 +1285,8 @@ class DevicePage(ctk.CTkFrame):
             row=0, column=0, sticky="ew", pady=3)
         secondary_button(self.quick, tr("Аккумулятор", "Battery"), lambda: app.show_page("battery")).grid(
             row=1, column=0, sticky="ew", pady=3)
+        # пустая строка-распорка: сюда уходит лишняя высота, карточка не растягивается
+        ctk.CTkFrame(left, fg_color="transparent", height=0).grid(row=1, column=0, sticky="nsew")
         left.configure(width=280)
         left.grid_propagate(False)
 
@@ -1595,6 +1601,7 @@ class DevicePage(ctk.CTkFrame):
             self.name.configure(text=tr("Нет устройства", "No device"))
             self.model.configure(text="")
             self.info.set_rows([])
+            self.badges.grid_remove()   # пустой фрейм иначе занимает 200px и отрывает кнопки вниз
             self.storage.grid_remove()
             self.info.grid_remove()
             self.hint.grid_remove()
@@ -1606,6 +1613,7 @@ class DevicePage(ctk.CTkFrame):
             self.welcome.grid()
             return
         self.welcome.grid_remove()
+        self.badges.grid()
         self.tiles.grid()
         self.info.grid()
         self.hint.grid()
