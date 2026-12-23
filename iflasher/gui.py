@@ -32,6 +32,12 @@ except Exception:  # noqa: BLE001 — без tkdnd просто нет drag&drop
 
 from iflasher import __version__
 from iflasher import icons as _icons
+
+try:  # Pillow для «прорисованной» медузы (сглаживание, мягкий блик)
+    from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageFilter as _PILFilter, ImageTk as _PILImageTk
+    _HAVE_JELLY_PIL = bool(_icons.HAVE_PIL)
+except Exception:  # noqa: BLE001
+    _HAVE_JELLY_PIL = False
 from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD, Level, PairingState,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
@@ -347,6 +353,7 @@ class JellyfishVisual(ctk.CTkCanvas):
         self._run = False
         self._mood = "swim"        # swim | ok (успех) | bad (ошибка)
         self._hop = 0.0            # затухающий «подскок» радости
+        self._photo = None         # ссылка на кадр PIL (чтобы не собрал GC)
         self._sync_bg()
 
     def _sync_bg(self) -> None:
@@ -419,9 +426,27 @@ class JellyfishVisual(ctk.CTkCanvas):
             speed = 0.10 + 0.55 * self._energy
         self._phase += speed
         self._draw()
-        self.after(33, self._tick)
+        self.after(40 if _HAVE_JELLY_PIL else 33, self._tick)
 
     def _draw(self) -> None:
+        if _HAVE_JELLY_PIL:
+            try:
+                self._draw_pil()
+                return
+            except Exception:  # noqa: BLE001 — откат на векторную отрисовку
+                pass
+        self._draw_vector()
+
+    # --- параметры «настроения» (общие для вектора и PIL) ---
+    def _mood_palette(self):
+        mood = self._mood
+        if mood == "ok":                          # успех — зеленеет
+            return mood, _resolve(("#2CA866", "#52C98A")), "#8ED4AC", "#E4F5EC"
+        if mood == "bad":                          # ошибка — тускнеет
+            return mood, _resolve(("#C06B55", "#D08A76")), "#D2A594", "#EFD8CD"
+        return mood, _resolve(self.color), "#F0A98C", "#FDE7DA"
+
+    def _draw_vector(self) -> None:
         self._sync_bg()
         self.delete("all")
         S = self.size
@@ -524,6 +549,138 @@ class JellyfishVisual(ctk.CTkCanvas):
                 xx = bx + math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.4 * t + lean * t
                 pts.extend((xx, yy))
             self.create_line(*pts, smooth=True, width=max(2, lw), fill=col, capstyle="round")
+
+    def _draw_pil(self) -> None:
+        """Прорисованная медуза через Pillow: сглаживание, мягкое свечение-блик,
+        сужающиеся щупальца. Кадр рисуется с запасом (supersampling) и ужимается."""
+        S = self.size
+        SS = 3 if S <= 140 else 2
+        IS = S * SS
+        e = self._energy
+        ph = self._phase
+        mood, col, gloss_soft, gloss_bright = self._mood_palette()
+
+        def h2(hx):
+            hx = hx.lstrip("#")
+            return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+
+        def toward(rgb, tgt, t):
+            return tuple(int(rgb[k] + (tgt[k] - rgb[k]) * t) for k in range(3))
+
+        col_rgb = h2(col)
+        cap_rgb = toward(col_rgb, (255, 255, 255), 0.16)
+        rim_rgb = toward(col_rgb, (0, 0, 0), 0.16)
+
+        bg = _resolve(self._bg)
+        im = _PILImage.new("RGB", (IS, IS), h2(bg))
+        d = _PILDraw.Draw(im, "RGBA")
+
+        def box(x0, y0, x1, y1):
+            return [x0 * SS, y0 * SS, x1 * SS, y1 * SS]
+
+        cx = S / 2
+        pulse = math.sin(ph)
+        if mood == "bad":
+            pulse *= 0.30
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e)
+        if mood == "bad":
+            drift *= 0.30
+        cx += drift
+        if mood == "bad":
+            swim = math.sin(ph * 0.5) * S * 0.01
+        else:
+            swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        hop_lift = -self._hop * S * 0.18
+        sink = S * 0.05 if mood == "bad" else 0.0
+        base_w, base_h = S * 0.56, S * 0.40
+        w = base_w * (1 + 0.11 * pulse)
+        h = base_h * (1 - 0.11 * pulse)
+        dome_top = S * 0.17 + swim + hop_lift + sink
+        bell_bottom = dome_top + h
+
+        lean = -drift * 0.7
+        amp = S * (0.03 + 0.08 * e)
+        length_k = 1.0
+        if mood == "bad":
+            amp *= 0.10
+            lean = 0.0
+            length_k = 1.20
+        lw = max(2.0, S * 0.045)
+
+        def tentacle(bx, length, wave_fn, wbase, wtip):
+            seg = 22
+            prev = None
+            for j in range(seg + 1):
+                t = j / seg
+                yy = bell_bottom - (w / 8) * 0.3 + t * length
+                xx = bx + wave_fn(t)
+                r = (wbase * (1 - t) + wtip * t) * SS
+                d.ellipse([xx * SS - r, yy * SS - r, xx * SS + r, yy * SS + r], fill=col)
+                if prev is not None:   # залить стык, чтобы линия была гладкой
+                    px, py = prev
+                    d.line([px * SS, py * SS, xx * SS, yy * SS], fill=col, width=int(2 * r))
+                prev = (xx, yy)
+
+        n = 7
+        for i in range(n):
+            bx = cx - w * 0.34 + i * (w * 0.68 / (n - 1))
+            lag = i * 0.6
+            length = S * (0.30 + 0.08 * math.sin(i * 1.7)) * length_k
+
+            def wave(t, lag=lag):
+                return (math.sin(ph * 1.1 + lag + t * 3.0) * 0.7
+                        + math.sin(ph * 0.6 + lag * 1.3 + t * 1.7) * 0.3) * amp * t + lean * t
+            tentacle(bx, length, wave, lw * 0.55, lw * 0.14)
+
+        for i in range(2):
+            bx = cx + (i - 0.5) * w * 0.18
+
+            def wave(t, i=i):
+                return math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.4 * t + lean * t
+            tentacle(bx, S * 0.40, wave, lw * 0.62, lw * 0.18)
+
+        # купол + объём (светлее сверху, тень по нижней кромке)
+        d.chord(box(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h), 180, 360, fill=col)
+        d.chord(box(cx - w * 0.40, dome_top + h * 0.05, cx + w * 0.40, dome_top + h * 1.5),
+                180, 360, fill=(*cap_rgb, 150))
+        d.arc(box(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h), 150, 210,
+              fill=(*rim_rgb, 170), width=max(1, int(lw * 0.5 * SS)))
+
+        # оборка-кромка (4 фестона)
+        fr = w / 8
+        for k in range(4):
+            fx = cx - w / 2 + fr * (2 * k + 1)
+            d.pieslice(box(fx - fr, bell_bottom - fr, fx + fr, bell_bottom + fr), 0, 180, fill=col)
+
+        # мягкое свечение-блик (отдельный слой с размытием) + искорка
+        gl = _PILImage.new("RGBA", (IS, IS), (0, 0, 0, 0))
+        gd = _PILDraw.Draw(gl)
+        gph = ph * 0.6
+        gx = math.sin(gph) * w * 0.07
+        gy = math.cos(gph * 0.9) * h * 0.08
+        gcx, gcy = cx - w * 0.15 + gx, dome_top + h * 0.46 + gy
+        gw, gh = w * 0.24, h * 0.62
+        gd.ellipse(box(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2),
+                   fill=(*h2(gloss_soft), 150))
+        iw, ih = gw * 0.52, gh * 0.60
+        icx, icy = gcx - gw * 0.08, gcy - gh * 0.14
+        gd.ellipse(box(icx - iw / 2, icy - ih / 2, icx + iw / 2, icy + ih / 2),
+                   fill=(*h2(gloss_bright), 220))
+        gl = gl.filter(_PILFilter.GaussianBlur(SS * 1.6))
+        im.paste(gl, (0, 0), gl)
+
+        tw = 0.30 + 0.70 * abs(math.sin(ph * 1.2 + 0.7))
+        sr = max(0.8, w * 0.05 * tw) * SS
+        scx = (cx + w * 0.10 + math.sin(gph + 1.0) * w * 0.05) * SS
+        scy = (dome_top + h * 0.26 + math.cos(gph) * h * 0.06) * SS
+        d2 = _PILDraw.Draw(im)
+        d2.ellipse([scx - sr, scy - sr, scx + sr, scy + sr], fill=h2(gloss_bright))
+
+        im = im.resize((S, S), _PILImage.LANCZOS)
+        self._photo = _PILImageTk.PhotoImage(im)
+        self._sync_bg()
+        self.delete("all")
+        self.create_image(S / 2, S / 2, image=self._photo)
 
 
 def fmt_eta(sec: float) -> str:
