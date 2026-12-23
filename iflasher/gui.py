@@ -2480,7 +2480,7 @@ class FirmwarePage(ctk.CTkFrame):
             return path
 
         def done(path):
-            self.set_busy(False)
+            self.set_busy(False, outcome="ok")
             self.status.configure(text=tr(f"Скачано: {path.name}", f"Downloaded: {path.name}"))
             self.app.notify_done(tr("Загрузка завершена", "Download complete"),
                                  tr(f"iOS {fw.version} скачана и проверена.",
@@ -2488,7 +2488,7 @@ class FirmwarePage(ctk.CTkFrame):
             self.scan()
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Скачивание", "Download"),
                                  str(e) or tr("Отменено. Часть сохранена — можно продолжить.",
                                               "Cancelled. The downloaded part is saved — you can resume."))
@@ -3342,7 +3342,7 @@ class DownloadCenter(ctk.CTkToplevel):
         self.cancel_requested = True
         self.prog_title.configure(text=tr("Останавливаем…", "Stopping…"))
 
-    def set_busy(self, busy: bool) -> None:
+    def set_busy(self, busy: bool, outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.model_menu.configure(state="disabled" if busy else "normal")
@@ -3352,9 +3352,23 @@ class DownloadCenter(ctk.CTkToplevel):
             self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
             reveal(self.prog, 0, 16)
             self.dl_jelly.start()
+        elif outcome == "ok":
+            self.prog_bar.set(1.0)
+            self.dl_jelly.celebrate()
+            self.after(4500, self._hide_prog)
+        elif outcome == "bad":
+            self.dl_jelly.droop()
+            self.after(5000, self._hide_prog)
         else:
             self.dl_jelly.stop()
             self.prog.grid_remove()
+
+    def _hide_prog(self) -> None:
+        if self.busy:
+            return
+        self.dl_jelly.stop()
+        self.dl_jelly.reset_mood()
+        self.prog.grid_remove()
 
     def download_selected(self) -> None:
         if self.busy or not self.selected:
@@ -3426,7 +3440,8 @@ class DownloadCenter(ctk.CTkToplevel):
 
         def done(res):
             ok, failed = res
-            self.set_busy(False)
+            outcome = "bad" if failed else ("ok" if ok else "")
+            self.set_busy(False, outcome=outcome)
             for fw in ok:
                 self.selected.pop((fw.identifier, fw.build), None)
             self.app.fw_page.scan()
@@ -3442,7 +3457,7 @@ class DownloadCenter(ctk.CTkToplevel):
             messagebox.showinfo(tr("Загрузка прошивок", "Firmware downloads"), msg)
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Загрузка прошивок", "Firmware downloads"), str(e))
 
         self.bg.run(work, done, fail)
@@ -4367,7 +4382,7 @@ class MultiPage(ctk.CTkFrame):
         def done(res):
             ok, failed = res
             self.app.fw_page.scan()
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad" if failed else ("ok" if ok else ""))
             self.show_devices(self.devices)   # пересобрать строки — у телефонов появилась прошивка
             msg = tr(f"Скачано прошивок: {len(ok)}.", f"Firmware downloaded: {len(ok)}.")
             if failed:
@@ -4379,7 +4394,7 @@ class MultiPage(ctk.CTkFrame):
             messagebox.showinfo(tr("Докачать прошивки", "Get firmware"), msg)
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Докачать прошивки", "Get firmware"), str(e))
 
         self.bg.run(work, done, fail)
@@ -4393,7 +4408,13 @@ class MultiPage(ctk.CTkFrame):
                                   "Abort? Phones where writing has already started will stay in Recovery.")):
             self.cancel_requested = True
 
-    def set_busy(self, busy: bool) -> None:
+    def _rest_jelly(self) -> None:
+        if self.busy:
+            return
+        self.multi_jelly.stop()
+        self.multi_jelly.reset_mood()
+
+    def set_busy(self, busy: bool, outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.flash_btn.configure(state="disabled" if busy else "normal")
@@ -4405,10 +4426,17 @@ class MultiPage(ctk.CTkFrame):
             self.multi_jelly.start()
             self.cancel_btn.grid()
         else:
-            self.multi_jelly.stop()
             self.dl_mode = False
             self.cancel_btn.grid_remove()
             self.update_info()
+            if outcome == "ok":
+                self.multi_jelly.celebrate()
+                self.after(4500, self._rest_jelly)
+            elif outcome == "bad":
+                self.multi_jelly.droop()
+                self.after(5000, self._rest_jelly)
+            else:
+                self.multi_jelly.stop()
 
     def flash(self) -> None:
         if self.busy:
@@ -4469,15 +4497,15 @@ class MultiPage(ctk.CTkFrame):
                             should_cancel=lambda: self.cancel_requested)
 
         def done(_):
-            self.set_busy(False)
             ok = sum(1 for r in self.rows.values() if "✓" in r.badge.cget("text"))
+            self.set_busy(False, outcome="ok" if ok >= total else "bad")
             self.app.notify_done(tr("Пакетная прошивка завершена", "Batch flashing complete"),
                                  tr(f"Успешно: {ok} из {total}.", f"Succeeded: {ok} of {total}."))
             messagebox.showinfo(tr("Готово", "Done"),
                                 tr(f"Прошивка завершена. Успешно: {ok} из {total}.",
                                    f"Flashing complete. Succeeded: {ok} of {total}."))
 
-        self.bg.run(work, done, lambda e: (self.set_busy(False),
+        self.bg.run(work, done, lambda e: (self.set_busy(False, outcome="bad"),
                                            messagebox.showerror(tr("Ошибка", "Error"), str(e))))
 
     def _event(self, ecid, kind, data) -> None:
