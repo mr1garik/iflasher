@@ -785,17 +785,17 @@ class StatTile(ctk.CTkFrame):
         self.grid_columnconfigure(1, weight=1)
         tcol = 1
         if icon:
-            box = ctk.CTkFrame(self, width=30, height=30, corner_radius=9, fg_color=ACCENT_SOFT)
-            box.grid(row=0, column=0, rowspan=2, padx=(12, 9), pady=12)
+            box = ctk.CTkFrame(self, width=32, height=32, corner_radius=9, fg_color=ACCENT_SOFT)
+            box.grid(row=0, column=0, rowspan=2, padx=(13, 12), pady=12)
             box.grid_propagate(False)
-            Icon(box, icon, 17, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
+            Icon(box, icon, 18, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
         else:
             tcol = 0
             self.grid_columnconfigure(0, weight=1)
         self.lbl = ctk.CTkLabel(self, text=label, font=font(11), text_color=MUTED, anchor="w")
-        self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(13, 0))
-        self.val = ctk.CTkLabel(self, text=value, font=font(19, True), text_color=TEXT, anchor="w")
-        self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(3, 13))
+        self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(14, 1))
+        self.val = ctk.CTkLabel(self, text=value, font=font(20, True), text_color=TEXT, anchor="w")
+        self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(0, 14))
         self._raw = value
         for w in (self, self.lbl, self.val):
             w.bind("<Enter>", lambda _e: self._hover(True))
@@ -911,9 +911,9 @@ class ActionTile(ctk.CTkFrame):
         box.grid_propagate(False)
         Icon(box, icon_name, 20, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
         ctk.CTkLabel(self, text=title, font=font(14, True), text_color=TEXT, anchor="w").grid(
-            row=0, column=1, sticky="sw", pady=(12, 0))
+            row=0, column=1, sticky="sw", pady=(13, 0))
         ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w", justify="left").grid(
-            row=1, column=1, sticky="nw", pady=(0, 12), padx=(0, 8))
+            row=1, column=1, sticky="nw", pady=(2, 13), padx=(0, 8))
         self.arrow = ctk.CTkLabel(self, text="→", font=font(16, True), text_color=MUTED)
         self.arrow.grid(row=0, column=2, rowspan=2, padx=14)
         for w in (self, *self.winfo_children()):
@@ -1266,7 +1266,7 @@ class KVTable(Card):
         self.row = 0
         if title:
             ctk.CTkLabel(self, text=title, font=font(13, True), text_color=TEXT, anchor="w").grid(
-                row=0, column=0, columnspan=4, sticky="w", padx=16, pady=(14, 10))
+                row=0, column=0, columnspan=4, sticky="w", padx=16, pady=(15, 12))
             self.row = 1
 
     def set_rows(self, rows: list[tuple[str, str]]) -> None:
@@ -1277,9 +1277,9 @@ class KVTable(Card):
         for i, (label, value) in enumerate(rows):
             col = 0 if i % 2 == 0 else 2
             ctk.CTkLabel(self, text=label, font=font(12), text_color=MUTED, anchor="w").grid(
-                row=r, column=col, sticky="w", padx=(16, 10), pady=5)
+                row=r, column=col, sticky="w", padx=(16, 12), pady=6)
             ctk.CTkLabel(self, text=value, font=font(12, True), text_color=TEXT, anchor="w").grid(
-                row=r, column=col + 1, sticky="w", padx=(2, 16), pady=5)
+                row=r, column=col + 1, sticky="w", padx=(0, 16), pady=6)
             if col == 2 or i == len(rows) - 1:
                 r += 1
 
@@ -3288,11 +3288,11 @@ class BatteryPage(ctk.CTkFrame):
         self.health_verdict = Badge(self.health_card, tr("не проверено", "not checked"), "info")
         self.health_verdict.grid(row=0, column=2, sticky="se", pady=(18, 0), padx=(0, 16))
         self.health_sub = ctk.CTkLabel(self.health_card, text="", font=font(12), text_color=MUTED,
-                                       anchor="w", justify="left", wraplength=360)
-        self.health_sub.grid(row=1, column=1, columnspan=2, sticky="nw", pady=(6, 0), padx=(0, 16))
+                                       anchor="w", justify="left", wraplength=480)
+        self.health_sub.grid(row=1, column=1, columnspan=2, sticky="nw", pady=(7, 0), padx=(0, 16))
         self.health_detail = ctk.CTkLabel(self.health_card, text="", font=font(11), text_color=MUTED,
-                                          anchor="w", justify="left", wraplength=360)
-        self.health_detail.grid(row=2, column=1, columnspan=2, sticky="nw", pady=(4, 18), padx=(0, 16))
+                                          anchor="w", justify="left", wraplength=480)
+        self.health_detail.grid(row=2, column=1, columnspan=2, sticky="nw", pady=(5, 18), padx=(0, 16))
 
         self.table = KVTable(self.body, tr("Показатели", "Readings"))
         self.table.grid(row=2, column=0, sticky="ew")
