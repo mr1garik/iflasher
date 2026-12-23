@@ -3061,7 +3061,7 @@ class DownloadCenter(ctk.CTkToplevel):
         cb = ctk.CTkCheckBox(row, text="", variable=var, width=18, checkbox_width=16, checkbox_height=16,
                              corner_radius=4, fg_color=ACCENT, hover_color=ACCENT_HOVER, checkmark_color=ACCENT_TEXT,
                              border_color=BORDER, state=state, command=lambda: self._toggle(key, fw, var))
-        cb.grid(row=0, column=0, padx=(10, 8), pady=2)
+        cb.grid(row=0, column=0, padx=(10, 8), pady=3)
         ctk.CTkLabel(row, text=f"iOS {fw.version}", font=font(12, True), text_color=TEXT, width=86,
                      anchor="w").grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(row, text=f"{fw.build} · {human_size(fw.size)}", font=font(10), text_color=MUTED,
@@ -4295,10 +4295,10 @@ class SettingsPage(ctk.CTkFrame):
         body.grid_columnconfigure(0, weight=1)
 
         ctk.CTkLabel(body, text=tr("Настройки", "Settings"), font=font(22, True),
-                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(2, 2))
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(2, 3))
         ctk.CTkLabel(body, text=tr("Параметры программы и сведения о приложении.",
                                    "Program options and information about the app."),
-                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 6))
+                     font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 8))
 
         row = 2  # сквозной счётчик строк в body
 
@@ -4502,7 +4502,7 @@ class SettingsPage(ctk.CTkFrame):
         ctk.CTkLabel(left, text=title, font=font(13, True), text_color=TEXT, anchor="w").pack(anchor="w")
         if subtitle:
             ctk.CTkLabel(left, text=subtitle, font=font(11), text_color=MUTED, anchor="w",
-                         justify="left", wraplength=400).pack(anchor="w", pady=(3, 0))
+                         justify="left", wraplength=560).pack(anchor="w", pady=(4, 0))
         right = ctk.CTkFrame(fr, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(16, 0))
         return fr, left, right
