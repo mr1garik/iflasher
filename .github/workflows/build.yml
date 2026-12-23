@@ -117,10 +117,35 @@ jobs:
           name: macos_arm
           path: dist/iFlasher-macOS-AppleSilicon.dmg
 
+  linux:
+    needs: [version, test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Сборка программы
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --name iFlasher \
+            --paths . --collect-submodules iflasher \
+            --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL \
+            --collect-all tkinterdnd2 \
+            --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
+      - name: Упаковка tar.gz
+        run: |
+          cp README.md dist/iFlasher/README.md || true
+          cd dist
+          tar -czf iFlasher-Linux-x86_64.tar.gz iFlasher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: dist/iFlasher-Linux-x86_64.tar.gz
+
   release:
     # Публикуем релиз с файлами автоматически при пуше в main или по тегу v*.
     if: github.event_name != 'pull_request'
-    needs: [version, windows, macos_arm]
+    needs: [version, windows, macos_arm, linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

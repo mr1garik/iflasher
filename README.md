@@ -3,10 +3,10 @@
 # iFlasher
 
 **Обслуживание iPhone на компьютере — прошивка, скачивание iOS и диагностика аккумулятора.**
-Для **Windows** и **Mac (Apple Silicon)**. Лёгкая, на русском и английском, рассчитана на слабые ПК.
+Для **Windows**, **Mac (Apple Silicon)** и **Linux**. Лёгкая, на русском и английском, рассчитана на слабые ПК.
 
 [![Релиз](https://img.shields.io/github/v/release/mr1garik/iflasher?label=релиз&color=e06231)](https://github.com/mr1garik/iflasher/releases/latest)
-[![Платформы](https://img.shields.io/badge/платформы-Windows%20%7C%20macOS-211c18)](https://github.com/mr1garik/iflasher/releases/latest)
+[![Платформы](https://img.shields.io/badge/платформы-Windows%20%7C%20macOS%20%7C%20Linux-211c18)](https://github.com/mr1garik/iflasher/releases/latest)
 [![Язык](https://img.shields.io/badge/язык-RU%20%2F%20EN-8c8178)](#)
 
 <img src="docs/screenshots/overview.png" width="820" alt="iFlasher — светлая и тёмная темы">
@@ -67,6 +67,10 @@ python -m iflasher gui
 
 - **Windows:** нужен **Apple Devices** (Microsoft Store) или **iTunes** — они ставят USB-драйвер.
 - **Mac:** дополнительно ничего не нужно. Python берите с python.org (в нём есть Tkinter, на котором построено окно).
+- **Linux:** поставьте утилиты прошивки из репозитория дистрибутива, например в Debian/Ubuntu:
+  `sudo apt install libimobiledevice-utils idevicerestore`. Для Tkinter может понадобиться `python3-tk`.
+  Есть и готовая сборка — архив **iFlasher-Linux-x86_64.tar.gz** в разделе релизов: распакуйте и запустите `./iFlasher/iFlasher`
+  (утилиты `idevicerestore`/`irecovery` всё равно ставятся из дистрибутива — приложение найдёт их через PATH).
 
 ### Утилиты прошивки
 Прошивку выполняют `idevicerestore` и `irecovery` из проекта libimobiledevice. Положите их сюда:
@@ -76,7 +80,7 @@ bin/windows/idevicerestore.exe, irecovery.exe (+ .dll)
 bin/macos/idevicerestore, irecovery
 ```
 
-Либо установите в систему (программа найдёт их через PATH). Сборка GitHub Actions собирает их сама и кладёт в установщики.
+Либо установите в систему (программа найдёт их через PATH). Сборка GitHub Actions собирает их сама и кладёт в установщики Windows и macOS; в Linux-архив они не входят — ставьте их пакетом дистрибутива (см. выше).
 
 ## Командная строка
 
