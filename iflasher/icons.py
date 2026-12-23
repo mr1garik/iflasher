@@ -160,3 +160,42 @@ def render(name: str, size: int, hex_color: str) -> Optional["Image.Image"]:
     out = im.resize((R, R), Image.LANCZOS)
     _cache[key] = out
     return out
+
+
+_ring_cache: dict = {}
+
+
+def ring(size: int, frac: float, color_hex: str, track_hex: str,
+         thickness: float = 0.13) -> Optional["Image.Image"]:
+    """Кольцевой индикатор (gauge): серая дорожка + цветная дуга от 12 часов по
+    часовой стрелке на долю frac (0..1), с круглыми концами. Для «hero»-показателя
+    вроде здоровья аккумулятора. Возвращает RGBA-изображение размером 2×size.
+    """
+    if not HAVE_PIL:
+        return None
+    frac = max(0.0, min(1.0, frac))
+    key = ("ring", size, round(frac, 4), color_hex, track_hex, thickness)
+    if key in _ring_cache:
+        return _ring_cache[key]
+    R = max(48, size * 2)
+    S = R * _SS
+    im = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    w = max(_SS * 3, int(round(S * thickness)))
+    pad = w // 2 + _SS * 2
+    box = [pad, pad, S - pad, S - pad]
+    track = hex_to_rgb(track_hex) + (255,)
+    col = hex_to_rgb(color_hex) + (255,)
+    d.arc(box, 0, 360, fill=track, width=w)
+    if frac > 0:
+        start, end = -90.0, -90.0 + frac * 360.0
+        d.arc(box, start, end, fill=col, width=w)
+        cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        rr = (box[2] - box[0]) / 2
+        for ang in (start, end):   # круглые концы дуги
+            a = math.radians(ang)
+            x, y = cx + rr * math.cos(a), cy + rr * math.sin(a)
+            d.ellipse([x - w / 2, y - w / 2, x + w / 2, y + w / 2], fill=col)
+    out = im.resize((R, R), Image.LANCZOS)
+    _ring_cache[key] = out
+    return out

@@ -122,6 +122,13 @@ def _rgb(hex_color: str) -> tuple[int, int, int]:
     return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
 
 
+def _pair(color) -> tuple[str, str]:
+    """Пара (светлый, тёмный) hex из токена-пары или одиночного цвета."""
+    if isinstance(color, (tuple, list)):
+        return color[0], color[1]
+    return color, color
+
+
 def _mix(a, b, t: float) -> str:
     """Смешивает два цвета (t=0 → a, t=1 → b) и возвращает hex под текущую тему."""
     ar, ag, ab = _rgb(a)
@@ -571,6 +578,39 @@ class _IconLabel(ctk.CTkLabel):
 
 # Чёткие PNG-иконки, если доступен Pillow; иначе — рисование на Canvas.
 Icon = _IconLabel if _icons.HAVE_PIL else _IconCanvas
+
+
+class Ring(ctk.CTkFrame):
+    """Кольцевой индикатор (gauge): цветная дуга доли + крупное число в центре.
+
+    Для «hero»-показателя одной величины 0..100% со статусом (здоровье АКБ).
+    Если Pillow недоступен — показывает только число (без кольца)."""
+
+    def __init__(self, master, size: int = 132) -> None:
+        super().__init__(master, fg_color="transparent", width=size, height=size)
+        self.grid_propagate(False)
+        self.pack_propagate(False)
+        self._size = size
+        self._img_lbl = ctk.CTkLabel(self, text="", fg_color="transparent")
+        self._img_lbl.place(relx=0.5, rely=0.5, anchor="center")
+        self.big = ctk.CTkLabel(self, text="—", font=font(int(size * 0.2), True),
+                                text_color=MUTED, fg_color="transparent")
+        self.big.place(relx=0.5, rely=0.44, anchor="center")
+        self.cap = ctk.CTkLabel(self, text="", font=font(max(9, int(size * 0.082))),
+                                text_color=MUTED, fg_color="transparent")
+        self.cap.place(relx=0.5, rely=0.64, anchor="center")
+
+    def set(self, frac: float, color, big_text: str, cap_text: str = "") -> None:
+        cl, cd = _pair(color)
+        tl, td = _pair(BORDER)
+        img_l = _icons.ring(self._size, frac, cl, tl)
+        img_d = _icons.ring(self._size, frac, cd, td)
+        if img_l is not None and img_d is not None:
+            self._ck = ctk.CTkImage(light_image=img_l, dark_image=img_d,
+                                    size=(self._size, self._size))
+            self._img_lbl.configure(image=self._ck)
+        self.big.configure(text=big_text, text_color=color)
+        self.cap.configure(text=cap_text)
 
 
 def load_config() -> dict[str, Any]:
@@ -3192,26 +3232,23 @@ class BatteryPage(ctk.CTkFrame):
         self.tile_pair = StatTile(self.tiles, tr("Привязка", "Pairing"), icon="lock")
         self.tile_pair.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
-        # наглядная карточка здоровья: крупный процент + цветная полоса
+        # наглядная карточка здоровья: кольцевой индикатор (gauge) + детали
         self.health_card = Card(self.body)
         self.health_card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
-        self.health_card.grid_columnconfigure(0, weight=1)
-        hhead = ctk.CTkFrame(self.health_card, fg_color="transparent")
-        hhead.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 0))
-        hhead.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(hhead, text=tr("Здоровье аккумулятора", "Battery health"),
-                     font=font(13, True), text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
-        self.health_verdict = Badge(hhead, tr("не проверено", "not checked"), "info")
-        self.health_verdict.grid(row=0, column=2, sticky="e")
-        self.health_big = ctk.CTkLabel(self.health_card, text="—", font=font(30, True),
-                                       text_color=ACCENT, anchor="w")
-        self.health_big.grid(row=1, column=0, sticky="w", padx=16, pady=(2, 2))
-        self.health_bar = ctk.CTkProgressBar(self.health_card, height=12, corner_radius=6,
-                                             progress_color=ACCENT)
-        self.health_bar.set(0)
-        self.health_bar.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 4))
-        self.health_sub = ctk.CTkLabel(self.health_card, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.health_sub.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 14))
+        self.health_card.grid_columnconfigure(1, weight=1)
+        self.health_ring = Ring(self.health_card, 140)
+        self.health_ring.grid(row=0, column=0, rowspan=3, padx=(18, 20), pady=18)
+        ctk.CTkLabel(self.health_card, text=tr("Здоровье аккумулятора", "Battery health"),
+                     font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw", pady=(18, 0), padx=(0, 16))
+        self.health_verdict = Badge(self.health_card, tr("не проверено", "not checked"), "info")
+        self.health_verdict.grid(row=0, column=2, sticky="se", pady=(18, 0), padx=(0, 16))
+        self.health_sub = ctk.CTkLabel(self.health_card, text="", font=font(12), text_color=MUTED,
+                                       anchor="w", justify="left", wraplength=360)
+        self.health_sub.grid(row=1, column=1, columnspan=2, sticky="nw", pady=(6, 0), padx=(0, 16))
+        self.health_detail = ctk.CTkLabel(self.health_card, text="", font=font(11), text_color=MUTED,
+                                          anchor="w", justify="left", wraplength=360)
+        self.health_detail.grid(row=2, column=1, columnspan=2, sticky="nw", pady=(4, 18), padx=(0, 16))
 
         self.table = KVTable(self.body, tr("Показатели", "Readings"))
         self.table.grid(row=2, column=0, sticky="ew")
@@ -3427,11 +3464,9 @@ class BatteryPage(ctk.CTkFrame):
         hkind = None if hv is None else ("ok" if hv >= 90 else "warn" if hv >= 80 else "bad")
         self.tile_health.set(tr("Здоровье", "Health"), f(hv, "%"), hkind)
 
-        # наглядная карточка здоровья
+        # наглядная карточка здоровья — кольцевой индикатор
         hcol = BADGE[hkind][1] if hkind else MUTED
-        self.health_big.configure(text=f(hv, "%"), text_color=hcol)
-        self.health_bar.configure(progress_color=hcol)
-        ease_bar(self.health_bar, (hv or 0) / 100.0)
+        self.health_ring.set((hv or 0) / 100.0, hcol, f(hv, "%"))
         hverdict = {"ok": (tr("Хорошее", "Good"), "ok"),
                     "warn": (tr("Среднее", "Fair"), "warn"),
                     "bad": (tr("Требует замены", "Replace soon"), "bad")}.get(
@@ -3439,11 +3474,20 @@ class BatteryPage(ctk.CTkFrame):
         self.health_verdict.set(*hverdict)
         cap = ""
         if r.full_charge_capacity and r.design_capacity:
-            cap = tr(f"Фактическая {r.full_charge_capacity} из {r.design_capacity}{mah}",
-                     f"Full-charge {r.full_charge_capacity} of {r.design_capacity}{mah}")
-        cyc = tr(f"{r.cycle_count} циклов", f"{r.cycle_count} cycles") if r.cycle_count is not None else ""
+            cap = tr(f"Фактическая ёмкость {r.full_charge_capacity} из {r.design_capacity}{mah}",
+                     f"Full-charge capacity {r.full_charge_capacity} of {r.design_capacity}{mah}")
+        cyc = tr(f"{r.cycle_count} циклов зарядки", f"{r.cycle_count} charge cycles") \
+            if r.cycle_count is not None else ""
         self.health_sub.configure(text="  ·  ".join(p for p in (cap, cyc) if p) or
                                   tr("Подробные показатели — в таблице ниже.", "Detailed readings below."))
+        # вторая строка: сравнение двух способов оценки здоровья, если есть оба
+        hi, hcmp = r.health_ios, r.health_computed
+        if hi is not None and hcmp is not None:
+            self.health_detail.configure(text=tr(
+                f"iOS показывает {hi:.0f}%, расчёт по ёмкости — {hcmp:.0f}%.",
+                f"iOS reports {hi:.0f}%, capacity-based estimate — {hcmp:.0f}%."))
+        else:
+            self.health_detail.configure(text="")
         self.tile_cycles.set(tr("Циклы", "Cycles"), f(r.cycle_count))
         self.tile_temp.set(tr("Температура", "Temperature"), f(r.temperature_c, " °C"))
         self.tile_pair.set(tr("Привязка", "Pairing"), pairing_text, badge[1])
