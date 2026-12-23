@@ -1344,6 +1344,9 @@ class DevicePage(ctk.CTkFrame):
         self.mode_exit_btn = primary_button(mfoot, tr("Вывести из Recovery", "Exit Recovery"),
                                             self._exit_mode, width=190)
         self.mode_exit_btn.pack(side="left")
+        link_button(mfoot, tr("Recovery и DFU — как войти", "Recovery & DFU — how to enter"),
+                    lambda: InfoDialog(self, tr("Recovery и DFU", "Recovery & DFU"), dfu_guide())).pack(
+            side="left", padx=(10, 0))
         self.mode_notice.grid_remove()
 
         self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
@@ -1384,12 +1387,46 @@ class DevicePage(ctk.CTkFrame):
     def _build_welcome(self, master) -> ctk.CTkFrame:
         w = ctk.CTkFrame(master, fg_color="transparent")
         w.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(w, text=tr("С чего начать", "Getting started"), font=font(20, True),
+        w.grid_rowconfigure(1, weight=1)
+
+        # приветственный баннер первого запуска — показывается один раз
+        self.intro = ctk.CTkFrame(w, fg_color=ACCENT_SOFT, corner_radius=12,
+                                  border_width=1, border_color=ACCENT)
+        self.intro.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        self.intro.grid_columnconfigure(1, weight=1)
+        ibox = ctk.CTkFrame(self.intro, width=42, height=42, corner_radius=12, fg_color=CARD)
+        ibox.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=16)
+        ibox.grid_propagate(False)
+        Icon(ibox, "phone", 22, "accent", bg=CARD).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(self.intro, text=tr("Добро пожаловать в iFlasher",
+                                         "Welcome to iFlasher"),
+                     font=font(16, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw", pady=(16, 0))
+        ctk.CTkLabel(self.intro, text=tr(
+            "Обновляет и восстанавливает iOS, шьёт несколько телефонов сразу и проверяет аккумулятор. "
+            "Всё — на русском и бесплатно. Подключите iPhone кабелем и нажмите «Обновить».",
+            "Updates and restores iOS, flashes several phones at once and checks the battery. "
+            "Free and simple. Connect your iPhone with a cable and press \u00abRefresh\u00bb."),
+            font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=560).grid(
+            row=1, column=1, sticky="nw", pady=(2, 10))
+        ifoot = ctk.CTkFrame(self.intro, fg_color="transparent")
+        ifoot.grid(row=2, column=1, sticky="w", pady=(0, 16))
+        primary_button(ifoot, tr("Понятно, начать", "Got it, start"), self._dismiss_intro, width=180).pack(side="left")
+        link_button(ifoot, tr("Не виден iPhone?", "iPhone not showing up?"),
+                    lambda: self.app.show_page("device")).pack(side="left", padx=(10, 0))
+        if self.app.cfg.get("seen_intro"):
+            self.intro.grid_remove()
+
+        inner = ctk.CTkFrame(w, fg_color="transparent")
+        inner.grid(row=1, column=0, sticky="nsew")
+        inner.grid_columnconfigure(0, weight=1)
+
+        ctk.CTkLabel(inner, text=tr("С чего начать", "Getting started"), font=font(20, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 2))
-        ctk.CTkLabel(w, text=tr("Подключите iPhone кабелем — или сразу выберите задачу ниже.",
-                                "Connect the iPhone with a cable — or pick a task below."),
+        ctk.CTkLabel(inner, text=tr("Подключите iPhone кабелем — или сразу выберите задачу ниже.",
+                                    "Connect the iPhone with a cable — or pick a task below."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 14))
-        steps = Card(w)
+        steps = Card(inner)
         steps.grid(row=2, column=0, sticky="ew", pady=(0, 16))
         steps.grid_columnconfigure(1, weight=1)
         data = [tr("Подключите iPhone кабелем к компьютеру.", "Connect the iPhone to the computer with a cable."),
@@ -1405,9 +1442,9 @@ class DevicePage(ctk.CTkFrame):
                 relx=0.5, rely=0.46, anchor="center")
             ctk.CTkLabel(steps, text=t, font=font(12), text_color=TEXT, anchor="w", justify="left").grid(
                 row=i, column=1, sticky="w", padx=(0, 14))
-        section_head(w, tr("Или сразу к задаче", "Or jump to a task")).grid(
+        section_head(inner, tr("Или сразу к задаче", "Or jump to a task")).grid(
             row=3, column=0, sticky="w", pady=(0, 8))
-        tiles = ctk.CTkFrame(w, fg_color="transparent")
+        tiles = ctk.CTkFrame(inner, fg_color="transparent")
         tiles.grid(row=4, column=0, sticky="ew")
         tiles.grid_columnconfigure(0, weight=1)
         items = [("download", tr("Прошить iPhone", "Flash iPhone"),
@@ -1421,9 +1458,9 @@ class DevicePage(ctk.CTkFrame):
                 row=i, column=0, sticky="ew", pady=4)
 
         # диагностика «не виден iPhone?»
-        section_head(w, tr("Не виден iPhone?", "iPhone not showing up?")).grid(
+        section_head(inner, tr("Не виден iPhone?", "iPhone not showing up?")).grid(
             row=5, column=0, sticky="w", pady=(18, 8))
-        diag = Card(w)
+        diag = Card(inner)
         diag.grid(row=6, column=0, sticky="ew")
         diag.grid_columnconfigure(1, weight=1)
         checks = [
@@ -1449,6 +1486,15 @@ class DevicePage(ctk.CTkFrame):
         link_button(foot, tr("Драйверы Apple", "Apple drivers"), self._open_apple_drivers).pack(
             side="left", padx=(10, 0))
         return w
+
+    def _dismiss_intro(self) -> None:
+        """Скрыть приветственный баннер и больше не показывать его при запуске."""
+        self.app.cfg["seen_intro"] = True
+        save_config(self.app.cfg)
+        try:
+            self.intro.grid_remove()
+        except tk.TclError:
+            pass
 
     def _open_apple_drivers(self) -> None:
         from iflasher import drivers
@@ -1738,7 +1784,8 @@ class FirmwarePage(ctk.CTkFrame):
         row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
         link_button(row2, tr("Выйти из Recovery", "Exit Recovery"), self.do_exit_recovery).pack(side="left")
-        link_button(row2, "DFU", lambda: InfoDialog(self, tr("Режим DFU", "DFU mode"), dfu_guide())).pack(side="left")
+        link_button(row2, tr("Recovery / DFU — помощь", "Recovery / DFU — help"),
+                    lambda: InfoDialog(self, tr("Recovery и DFU", "Recovery & DFU"), dfu_guide())).pack(side="left")
         self.fast_var = ctk.BooleanVar(value=bool(self.cfg.get("fast_mode", False)))
         ctk.CTkCheckBox(row2, text=tr("Быстрый режим", "Fast mode"), variable=self.fast_var, command=self.toggle_fast,
                         font=font(12), checkbox_width=18, checkbox_height=18, corner_radius=4,
@@ -3884,7 +3931,9 @@ class MultiPage(ctk.CTkFrame):
                 row.status.configure(text=tr("Пропущен", "Skipped"), text_color=MUTED)
         flash_plans = [(dev, fw, mode) for _row, dev, fw, mode in plans]
         total = len(flash_plans)
+        self._batch_total = total
         parallel = int(self.parallel.get())
+        self._update_batch_summary()
 
         def on_event(ecid, kind, data):
             self.bg.ui(self._event, ecid, kind, data)
@@ -3909,6 +3958,31 @@ class MultiPage(ctk.CTkFrame):
         row = self.rows.get(ecid)
         if row:
             row.on(kind, data)
+        if kind in ("progress", "done", "error", "skip"):
+            self._update_batch_summary()
+
+    def _update_batch_summary(self) -> None:
+        """Живая сводка во время пакетной прошивки: сколько готово/осталось/с ошибкой."""
+        if not self.busy or self.dl_mode:
+            return
+        total = getattr(self, "_batch_total", 0)
+        if not total:
+            return
+        done = fail = 0
+        for r in self.rows.values():
+            t = r.badge.cget("text")
+            if "✓" in t:
+                done += 1
+            elif t in (tr("ошибка", "error"),):
+                fail += 1
+        running = max(0, total - done - fail)
+        extra_ru = f", ошибки: {fail}" if fail else ""
+        extra_en = f", failed: {fail}" if fail else ""
+        self.info.configure(text=tr(
+            f"Прошивка идёт… Готово: {done}, осталось: {running}{extra_ru} (всего {total}). "
+            "Не отключайте телефоны и компьютер.",
+            f"Flashing… Done: {done}, left: {running}{extra_en} (of {total}). "
+            "Keep the phones and computer connected."))
 
 
 # ---------- вкладка «Прошивка»: один телефон или партия в одном месте ----------

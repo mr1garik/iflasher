@@ -276,24 +276,92 @@ STEP_WEIGHTS = {0: 3, 1: 7, 2: 45, 3: 20, 4: 15, 5: 7, 6: 3}
 _PROGRESS_RE = re.compile(r"^progress:\s+(\d+)\s+([0-9.]+)")
 
 # (признак в логе idevicerestore, подсказка по-русски, по-английски)
+# Подсказки по тексту журнала. Порядок важен: более конкретные needle — выше,
+# иначе общий «Unable to send» перехватит «Unable to send iBEC».
 ERROR_HINTS = [
-    ("Unable to discover device mode",
-     "Телефон не найден. Проверьте кабель и порт (лучше задний USB, без хаба).",
-     "Device not found. Check the cable and port (prefer a rear USB port, no hub)."),
+    # --- подпись / серверы Apple ---
     ("Unable to get SHSH blobs",
-     "Apple отказалась подписать прошивку: версия больше не подписывается или нет связи с серверами Apple.",
-     "Apple refused to sign the firmware: the version is no longer signed, or there is no connection "
-     "to Apple's servers."),
+     "Apple отказалась подписать прошивку: эта версия больше не подписывается или нет связи с серверами Apple. "
+     "Выберите версию с пометкой «подписывается» и проверьте интернет.",
+     "Apple refused to sign the firmware: this version is no longer signed, or there is no connection "
+     "to Apple's servers. Pick a version marked \u00absigned\u00bb and check your internet."),
+    ("not eligible for the requested build",
+     "Эта версия iOS больше не подписывается Apple — установить её нельзя. Выберите версию с пометкой «подписывается».",
+     "This iOS version is no longer signed by Apple and cannot be installed. Pick a version marked \u00absigned\u00bb."),
+    ("APTicket",
+     "Не удалось получить разрешение Apple на установку (APTicket). Версия не подписывается или нет связи с Apple. "
+     "Выберите подписываемую версию и проверьте интернет.",
+     "Could not get Apple's install ticket (APTicket). The version is unsigned or Apple is unreachable. "
+     "Pick a signed version and check your internet."),
+    # --- режимы Recovery/DFU ---
+    ("Please put the device into DFU mode",
+     "Для этой операции телефон нужно перевести в режим DFU. Откройте «DFU» на вкладке «Прошивка» и следуйте инструкции.",
+     "This operation needs the phone in DFU mode. Open \u00abDFU\u00bb on the \u00abFirmware\u00bb tab and follow the steps."),
+    ("device is not in recovery mode",
+     "Телефон не в режиме Recovery. Нажмите «Войти в Recovery» на вкладке «Прошивка» и повторите.",
+     "The phone is not in Recovery mode. Press \u00abEnter Recovery\u00bb on the \u00abFirmware\u00bb tab and try again."),
+    ("Unable to place device into recovery mode",
+     "Не удалось перевести телефон в Recovery. Разблокируйте телефон, нажмите «Доверять» и повторите.",
+     "Could not put the phone into Recovery. Unlock the phone, tap \u00abTrust\u00bb and try again."),
+    ("Unable to send iBEC",
+     "Телефон перестал отвечать на старте (iBEC). Смените кабель и USB-порт (лучше задний, без хаба), затем повторите.",
+     "The phone stopped responding at start (iBEC). Change the cable and USB port (rear, no hub), then retry."),
+    ("Unable to send iBSS",
+     "Телефон перестал отвечать на старте (iBSS). Смените кабель и USB-порт (лучше задний, без хаба), затем повторите.",
+     "The phone stopped responding at start (iBSS). Change the cable and USB port (rear, no hub), then retry."),
+    # --- место на диске ---
+    ("No space left on device",
+     "Закончилось место на диске для временных файлов. Освободите место или выберите папку на другом диске.",
+     "Ran out of disk space for temporary files. Free up space or choose a folder on another drive."),
     ("Unable to extract filesystem",
-     "Не удалось распаковать систему: мало места на диске или файл повреждён.",
-     "Could not extract the filesystem: not enough disk space or the file is corrupted."),
+     "Не удалось распаковать систему: мало места на диске или файл прошивки повреждён. "
+     "Освободите место или скачайте прошивку заново.",
+     "Could not extract the filesystem: not enough disk space or the firmware file is corrupted. "
+     "Free up space or re-download the firmware."),
+    # --- связь по USB ---
+    ("Unable to discover device mode",
+     "Телефон не найден. Проверьте кабель и порт (лучше задний USB, без хаба), разблокируйте телефон.",
+     "Device not found. Check the cable and port (prefer a rear USB port, no hub), unlock the phone."),
+    ("No device found",
+     "Телефон не найден. Проверьте кабель и порт (лучше задний USB, без хаба), разблокируйте телефон.",
+     "No device found. Check the cable and port (prefer a rear USB port, no hub), unlock the phone."),
+    ("Could not receive",
+     "Связь с телефоном оборвалась во время обмена данными. Смените кабель или порт и повторите.",
+     "The connection to the phone dropped during data transfer. Change the cable or port and try again."),
     ("Unable to send",
-     "Связь с телефоном оборвалась. Смените кабель или порт и повторите.",
-     "The connection to the phone dropped. Change the cable or port and try again."),
+     "Связь с телефоном оборвалась. Смените кабель или порт (лучше задний, без хаба) и повторите.",
+     "The connection to the phone dropped. Change the cable or port (rear, no hub) and try again."),
     ("Unable to connect",
-     "Связь с телефоном оборвалась. Смените кабель или порт и повторите.",
-     "The connection to the phone dropped. Change the cable or port and try again."),
+     "Связь с телефоном оборвалась. Смените кабель или порт (лучше задний, без хаба) и повторите.",
+     "The connection to the phone dropped. Change the cable or port (rear, no hub) and try again."),
 ]
+
+# Числовые коды ошибок iTunes/idevicerestore → понятная причина и совет.
+ERROR_CODES = {
+    (14, 9, 4005, 4013, 4014): (
+        "Код {n}: обрыв связи по USB во время прошивки. Смените кабель и порт (оригинальный кабель, "
+        "задний USB без хаба), не трогайте телефон во время прошивки и повторите.",
+        "Error {n}: the USB connection dropped during the restore. Change the cable and port "
+        "(a genuine cable, a rear USB port without a hub), don't touch the phone while flashing, then retry."),
+    (4000, 4010, 4011, 4012): (
+        "Код {n}: проблема с USB-подключением. Смените кабель и порт, по возможности — режим DFU, и повторите.",
+        "Error {n}: a USB connection problem. Change the cable and port, use DFU mode if possible, and retry."),
+    (3194, 3004, 3000, 3014, 17): (
+        "Код {n}: нет связи с серверами подписи Apple или версия не подписывается. "
+        "Проверьте интернет и выберите подписываемую версию.",
+        "Error {n}: no connection to Apple's signing servers, or the version is not signed. "
+        "Check your internet and pick a signed version."),
+    (21, 1, 2, 3, 11, 10, 12, 1015): (
+        "Код {n}: прошивку не удалось установить (часто — попытка понижения версии или несовместимый файл). "
+        "Выберите подписываемую версию той же или новее, при необходимости — режим DFU.",
+        "Error {n}: the firmware could not be installed (often a downgrade attempt or an incompatible file). "
+        "Pick a signed version of the same or newer iOS, and use DFU mode if needed."),
+    (53, 56, 40, -1, 1011, 1012, 1013, 1667): (
+        "Код {n}: похоже на аппаратную проблему (модем, Touch ID/Face ID или питание). "
+        "Прошивка может не помочь — возможен ремонт.",
+        "Error {n}: looks like a hardware problem (modem, Touch ID/Face ID or power). "
+        "Flashing may not help — repair may be needed."),
+}
 
 
 @dataclass
@@ -319,11 +387,24 @@ def parse_progress_line(line: str) -> Optional[ProgressEvent]:
     return ProgressEvent(step, name, frac, overall_progress(step, frac))
 
 
+_CODE_RE = re.compile(r"(?:error|код)\D{0,8}(-?\d{1,4})", re.IGNORECASE)
+
+
 def explain_failure(log_lines: list[str]) -> str:
     text = "\n".join(log_lines[-200:])
+    # 1) по характерным фразам в журнале
     for needle, ru, en in ERROR_HINTS:
         if needle in text:
             return tr(ru, en)
+    # 2) по числовому коду ошибки (iTunes/idevicerestore)
+    for m in _CODE_RE.finditer(text):
+        try:
+            code = int(m.group(1))
+        except ValueError:
+            continue
+        for codes, (ru, en) in ERROR_CODES.items():
+            if code in codes:
+                return tr(ru.format(n=code), en.format(n=code))
     return tr("Прошивка завершилась с ошибкой. Подробности — в журнале.",
               "Flashing failed. See the log for details.")
 
@@ -648,39 +729,69 @@ def exit_recovery() -> None:
 
 
 _DFU_GUIDE_RU = """\
-Как ввести iPhone в режим DFU (если телефон не определяется даже в Recovery):
+РЕЖИМ RECOVERY (значок кабеля и компьютера на экране) — проще; подходит для прошивки.
+Часто iFlasher переводит в него сам кнопкой «Войти в Recovery». Вручную:
+  iPhone 8 и новее: быстро нажать «Громкость +», потом «Громкость −»,
+    затем зажать боковую кнопку, пока не появится экран подключения к компьютеру.
+  iPhone 7 / 7 Plus: зажать боковую кнопку и «Громкость −», пока не появится этот экран.
+  iPhone 6s и старее (с кнопкой «Домой»): зажать «Домой» и верхнюю/боковую кнопку.
+Выйти из Recovery без прошивки — кнопка «Выйти из Recovery» в программе.
 
-iPhone 8 и новее:
-  1. Подключите к компьютеру.
-  2. Быстро нажмите и отпустите «Громкость +», затем «Громкость −».
-  3. Зажмите боковую кнопку на 10 секунд (экран погаснет).
-  4. Не отпуская боковую, зажмите «Громкость −» на 5 секунд.
-  5. Отпустите боковую, держите «Громкость −» ещё 10 секунд.
-  Экран должен остаться ЧЁРНЫМ. Если появилось яблоко — начните заново.
+РЕЖИМ DFU (экран полностью ЧЁРНЫЙ) — для сложных случаев, когда Recovery не помогает.
+Главное — точный тайминг; если появилось яблоко или экран подключения, начните заново.
 
-iPhone 7 / 7 Plus:
-  1. Подключите к компьютеру.
-  2. Зажмите боковую кнопку и «Громкость −» вместе на 8 секунд.
-  3. Отпустите боковую, держите «Громкость −» ещё 10 секунд.
-  Экран должен остаться ЧЁРНЫМ.
+  iPhone 8 и новее:
+    1. Подключите к компьютеру.
+    2. Быстро нажмите и отпустите «Громкость +», затем «Громкость −».
+    3. Зажмите боковую кнопку на 10 секунд (экран погаснет).
+    4. Не отпуская боковую, зажмите «Громкость −» на 5 секунд.
+    5. Отпустите боковую, держите «Громкость −» ещё 10 секунд.
+    Экран должен остаться ЧЁРНЫМ.
+
+  iPhone 7 / 7 Plus:
+    1. Подключите к компьютеру.
+    2. Зажмите боковую кнопку и «Громкость −» вместе на 8 секунд.
+    3. Отпустите боковую, держите «Громкость −» ещё 10 секунд.
+
+  iPhone 6s / SE (1-го поколения) и старее (с кнопкой «Домой»):
+    1. Подключите к компьютеру.
+    2. Зажмите «Домой» и верхнюю/боковую кнопку вместе на 8 секунд.
+    3. Отпустите верхнюю/боковую, держите «Домой» ещё 8 секунд.
+
+Выйти из DFU: зажмите кнопки как при обычной перезагрузке, пока не появится яблоко.
 """
 
 _DFU_GUIDE_EN = """\
-How to put an iPhone into DFU mode (if the phone is not detected even in Recovery):
+RECOVERY MODE (cable-and-computer icon on screen) — the easier one; fine for flashing.
+iFlasher often enters it for you with \u00abEnter Recovery\u00bb. Manually:
+  iPhone 8 and later: quickly press Volume Up, then Volume Down,
+    then hold the side button until the connect-to-computer screen appears.
+  iPhone 7 / 7 Plus: hold the side button and Volume Down until that screen appears.
+  iPhone 6s and earlier (with a Home button): hold Home and the top/side button.
+To leave Recovery without flashing, use \u00abExit Recovery\u00bb in the app.
 
-iPhone 8 and later:
-  1. Connect it to the computer.
-  2. Quickly press and release Volume Up, then Volume Down.
-  3. Hold the side button for 10 seconds (the screen goes dark).
-  4. Keeping the side button held, also hold Volume Down for 5 seconds.
-  5. Release the side button, keep holding Volume Down for another 10 seconds.
-  The screen must stay BLACK. If the Apple logo appears, start over.
+DFU MODE (screen fully BLACK) — for hard cases when Recovery isn't enough.
+Timing is everything; if the Apple logo or the connect screen appears, start over.
 
-iPhone 7 / 7 Plus:
-  1. Connect it to the computer.
-  2. Hold the side button and Volume Down together for 8 seconds.
-  3. Release the side button, keep holding Volume Down for another 10 seconds.
-  The screen must stay BLACK.
+  iPhone 8 and later:
+    1. Connect it to the computer.
+    2. Quickly press and release Volume Up, then Volume Down.
+    3. Hold the side button for 10 seconds (the screen goes dark).
+    4. Keeping the side button held, also hold Volume Down for 5 seconds.
+    5. Release the side button, keep holding Volume Down for another 10 seconds.
+    The screen must stay BLACK.
+
+  iPhone 7 / 7 Plus:
+    1. Connect it to the computer.
+    2. Hold the side button and Volume Down together for 8 seconds.
+    3. Release the side button, keep holding Volume Down for another 10 seconds.
+
+  iPhone 6s / SE (1st gen) and earlier (with a Home button):
+    1. Connect it to the computer.
+    2. Hold Home and the top/side button together for 8 seconds.
+    3. Release the top/side button, keep holding Home for another 8 seconds.
+
+To leave DFU: hold the buttons as for a normal restart until the Apple logo appears.
 """
 
 
