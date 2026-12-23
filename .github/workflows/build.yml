@@ -99,6 +99,7 @@ jobs:
             --paths . --collect-submodules iflasher \
             --collect-all customtkinter --collect-all pymobiledevice3 --collect-all PIL \
             --collect-all tkinterdnd2 \
+            --hidden-import AppKit --hidden-import objc \
             --add-data "bin/macos:bin/macos" \
             --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
       - name: Образ .dmg
