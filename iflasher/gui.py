@@ -1507,17 +1507,31 @@ class FirmwarePage(ctk.CTkFrame):
 
         # прогресс
         self.prog = Card(self)
-        self.prog.grid_columnconfigure(0, weight=1)
-        self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(14, True), text_color=TEXT, anchor="w")
-        self.prog_title.grid(row=0, column=0, sticky="w", padx=16, pady=(14, 0))
-        self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(20, True), text_color=ACCENT)
-        self.prog_pct.grid(row=0, column=1, rowspan=2, padx=16)
-        self.prog_sub = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.prog_sub.grid(row=1, column=0, sticky="w", padx=16)
-        self.prog_bar = ctk.CTkProgressBar(self.prog, height=8, corner_radius=4, progress_color=ACCENT)
-        self.prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=10)
+        self.prog.grid_columnconfigure(1, weight=1)
+        pbox = ctk.CTkFrame(self.prog, width=48, height=48, corner_radius=13, fg_color=ACCENT_SOFT)
+        pbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=(16, 0))
+        pbox.grid_propagate(False)
+        self.prog_spin = Spinner(pbox, size=26, color=ACCENT, bg=ACCENT_SOFT)
+        self.prog_spin.place(relx=0.5, rely=0.5, anchor="center")
+        self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(15, True), text_color=TEXT, anchor="w")
+        self.prog_title.grid(row=0, column=1, sticky="sw", pady=(16, 0))
+        self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(26, True), text_color=ACCENT)
+        self.prog_pct.grid(row=0, column=2, rowspan=2, padx=16)
+        self.prog_sub = ctk.CTkLabel(self.prog, text="", font=font(12), text_color=MUTED, anchor="w")
+        self.prog_sub.grid(row=1, column=1, sticky="nw", pady=(0, 2))
+        self.prog_bar = ctk.CTkProgressBar(self.prog, height=10, corner_radius=5, progress_color=ACCENT)
+        self.prog_bar.grid(row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=10)
+        # постоянное предупреждение во время прошивки
+        warn = ctk.CTkFrame(self.prog, fg_color=BADGE["warn"][0], corner_radius=8)
+        warn.grid(row=3, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 8))
+        warn.grid_columnconfigure(1, weight=1)
+        Icon(warn, "info", 15, "text", bg=BADGE["warn"][0]).grid(row=0, column=0, padx=(10, 8), pady=7)
+        ctk.CTkLabel(warn, text=tr("Не отключайте телефон и не выключайте компьютер до конца.",
+                                   "Do not disconnect the phone or turn off the computer until it finishes."),
+                     font=font(11, True), text_color=BADGE["warn"][1], anchor="w", justify="left").grid(
+            row=0, column=1, sticky="w", pady=7, padx=(0, 10))
         pb = ctk.CTkFrame(self.prog, fg_color="transparent")
-        pb.grid(row=3, column=0, columnspan=2, sticky="ew", padx=10, pady=(0, 8))
+        pb.grid(row=4, column=0, columnspan=3, sticky="ew", padx=10, pady=(0, 8))
         self.log_btn = link_button(pb, tr("Подробности ▾", "Details ▾"), self.toggle_log)
         self.log_btn.pack(side="left")
         self.cancel_btn = link_button(pb, tr("Отмена", "Cancel"), self.request_cancel)
@@ -1556,7 +1570,7 @@ class FirmwarePage(ctk.CTkFrame):
     def toggle_log(self) -> None:
         self.log_visible = not self.log_visible
         if self.log_visible:
-            self.log.grid(row=4, column=0, columnspan=2, sticky="ew", padx=16, pady=(0, 14))
+            self.log.grid(row=5, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 14))
             self.log_btn.configure(text=tr("Скрыть ▴", "Hide ▴"))
         else:
             self.log.grid_remove()
@@ -1580,7 +1594,9 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.configure(state="disabled")
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
+            self.prog_spin.start()
         else:
+            self.prog_spin.stop()
             self.prog.grid_remove()
 
     def request_cancel(self) -> None:
@@ -3679,6 +3695,16 @@ class SettingsPage(ctk.CTkFrame):
                       onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
                       button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
 
+        # уменьшить движение (отключить анимации для слабых ПК)
+        _fr, left, right = self._row(opt, tr("Уменьшить движение", "Reduce motion"),
+                                     tr("Отключить плавные переходы и анимации — для слабых ПК.",
+                                        "Turn off smooth transitions and animations — for slow PCs."),
+                                     icon="arrow")
+        self.motion_var = ctk.BooleanVar(value=bool(self.cfg.get("reduce_motion", False)))
+        ctk.CTkSwitch(right, text="", variable=self.motion_var, command=self.toggle_reduce_motion,
+                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
+                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+
         # проверить сейчас
         _fr, left, right = self._row(opt, tr("Текущая версия", "Current version"), f"v{__version__}", icon="info")
         secondary_button(right, tr("Проверить сейчас", "Check now"),
@@ -3786,6 +3812,12 @@ class SettingsPage(ctk.CTkFrame):
         self.cfg["auto_update"] = bool(self.auto_var.get())
         save_config(self.cfg)
 
+    def toggle_reduce_motion(self) -> None:
+        on = bool(self.motion_var.get())
+        self.cfg["reduce_motion"] = on
+        self.app._reduce_motion = on
+        save_config(self.cfg)
+
     def on_show(self) -> None:
         self._set_folder_label()
         try:
@@ -3819,10 +3851,12 @@ class App(ctk.CTk):
         self._set_window_icon()
         self.geometry("1040x700")
         self.minsize(900, 600)
+        self._restore_geometry()
         self.bg = Background(self)
         self.device: Optional[DeviceState] = None
         self.signed: Optional[set[str]] = None
         self.remote: list = []
+        self._reduce_motion = bool(self.cfg.get("reduce_motion", False))
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.build_ui()
 
@@ -3927,9 +3961,29 @@ class App(ctk.CTk):
             p.grid(row=0, column=0, sticky="nsew")
 
         self.show_page("device")
+        self._bind_shortcuts()
         self.after(500, self.refresh_device)
         if self.cfg.get("auto_update", True):
             self.after(1500, lambda: self._check_update(silent=True))
+
+    def _bind_shortcuts(self) -> None:
+        """Горячие клавиши: 1–4 — вкладки, F5/Ctrl+R — обновить, Esc — выход."""
+        for i, key in enumerate(TAB_KEYS, start=1):
+            self.bind_all(f"<Key-{i}>", lambda _e, k=key: self._shortcut_tab(k))
+            self.bind_all(f"<KP_{i}>", lambda _e, k=key: self._shortcut_tab(k))
+        self.bind_all("<F5>", lambda _e: self.refresh_device())
+        self.bind_all("<Control-r>", lambda _e: self.refresh_device())
+        self.bind_all("<Escape>", lambda _e: self.on_close())
+
+    def _shortcut_tab(self, key: str) -> None:
+        # не мешаем вводу текста (поле ввода/текстовое поле в фокусе)
+        try:
+            w = self.focus_get()
+        except Exception:  # noqa: BLE001
+            w = None
+        if w is not None and w.__class__.__name__ in ("CTkEntry", "Entry", "CTkTextbox", "Text"):
+            return
+        self.show_page(key)
 
     def set_language(self, value: str) -> None:
         lang = "en" if value == "EN" else "ru"
@@ -4234,6 +4288,36 @@ class App(ctk.CTk):
         from iflasher import drivers
         drivers.open_store()
 
+    def _restore_geometry(self) -> None:
+        """Восстановить размер/положение окна с прошлого запуска (если влезает на экран)."""
+        geo = self.cfg.get("win_geometry")
+        if not geo or not isinstance(geo, str):
+            return
+        m = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geo)
+        if not m:
+            return
+        w, h = int(m.group(1)), int(m.group(2))
+        x, y = int(m.group(3)), int(m.group(4))
+        try:
+            sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        except tk.TclError:
+            return
+        # не меньше минимума и чтобы заголовок окна оставался видимым на экране
+        w, h = max(900, min(w, sw)), max(600, min(h, sh))
+        if x < -40 or y < 0 or x > sw - 120 or y > sh - 80:
+            self.geometry(f"{w}x{h}")  # положение «уехало» — только размер, по центру ОС
+        else:
+            self.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _save_geometry(self) -> None:
+        try:
+            if self.state() != "normal":   # не сохраняем свёрнутое/развёрнутое
+                return
+            self.cfg["win_geometry"] = self.geometry()
+            save_config(self.cfg)
+        except Exception:  # noqa: BLE001
+            pass
+
     def on_close(self) -> None:
         if self.fw_page.busy and not messagebox.askyesno(
                 tr("Выход", "Exit"),
@@ -4242,6 +4326,7 @@ class App(ctk.CTk):
                    "Flashing or downloading is in progress. If you close now, the phone may stay in "
                    "Recovery mode. Exit anyway?"), icon="warning"):
             return
+        self._save_geometry()
         self.destroy()
 
 
