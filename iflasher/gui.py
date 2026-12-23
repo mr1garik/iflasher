@@ -431,13 +431,13 @@ class JellyfishVisual(ctk.CTkCanvas):
         mood = self._mood
         if mood == "ok":                          # успех — зеленеет
             col = _resolve(("#2CA866", "#52C98A"))
-            gloss = "#CFEBD8"
+            gloss_soft, gloss_bright = "#8ED4AC", "#E4F5EC"
         elif mood == "bad":                        # ошибка — тускнеет
             col = _resolve(("#C06B55", "#D08A76"))
-            gloss = "#EAC8BC"
+            gloss_soft, gloss_bright = "#D2A594", "#EFD8CD"
         else:
             col = _resolve(self.color)
-            gloss = "#F7CBB6"
+            gloss_soft, gloss_bright = "#F0A98C", "#FDE7DA"
         pulse = math.sin(ph)                      # -1..1, фаза «реактивного» толчка
         if mood == "bad":
             pulse *= 0.30                          # еле «дышит»
@@ -463,11 +463,19 @@ class JellyfishVisual(ctk.CTkCanvas):
         # купол (верхняя половина эллипса)
         self.create_arc(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h,
                         start=0, extent=180, style="chord", fill=col, outline=col)
-        # светлый блик на куполе (сдвинут влево-вверх, как глянец)
-        gw, gh = w * 0.22, h * 0.5
-        gcx, gcy = cx - w * 0.16, dome_top + h * 0.42
+        # глянцевый блик: мягкая база + яркое ядро + искорка (сдвинут влево-вверх)
+        gcx, gcy = cx - w * 0.17, dome_top + h * 0.46
+        gw, gh = w * 0.24, h * 0.62
         self.create_oval(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2,
-                         fill=gloss, outline=gloss)
+                         fill=gloss_soft, outline=gloss_soft)
+        iw, ih = gw * 0.52, gh * 0.60
+        icx, icy = gcx - gw * 0.08, gcy - gh * 0.14
+        self.create_oval(icx - iw / 2, icy - ih / 2, icx + iw / 2, icy + ih / 2,
+                         fill=gloss_bright, outline=gloss_bright)
+        sr = max(1.0, w * 0.045)                   # искорка повыше
+        scx, scy = cx + w * 0.10, dome_top + h * 0.26
+        self.create_oval(scx - sr, scy - sr, scx + sr, scy + sr,
+                         fill=gloss_bright, outline=gloss_bright)
         # оборка-кромка купола (4 фестона)
         frill_r = w / 8
         for k in range(4):
