@@ -80,9 +80,9 @@ def render(name: str, size: int, hex_color: str) -> Optional["Image.Image"]:
         L(0.16, 0.58, 0.5, 0.74, 0.84, 0.58)
         L(0.16, 0.74, 0.5, 0.90, 0.84, 0.74)
     elif name == "battery":
-        RR(0.12, 0.34, 0.80, 0.66, 0.07)
-        FRECT(0.83, 0.44, 0.90, 0.56)
-        FRECT(0.19, 0.41, 0.52, 0.59)
+        RR(0.10, 0.33, 0.78, 0.67, 0.08)
+        d.rounded_rectangle([S * 0.80, S * 0.43, S * 0.90, S * 0.57], radius=S * 0.03, fill=col)
+        d.rounded_rectangle([S * 0.17, S * 0.40, S * 0.52, S * 0.60], radius=S * 0.03, fill=col)
     elif name == "refresh":
         ARC(0.16, 0.16, 0.84, 0.84, 300, 240)
         ex, ey = 0.74, 0.22
@@ -127,11 +127,11 @@ def render(name: str, size: int, hex_color: str) -> Optional["Image.Image"]:
         RR(0.28, 0.46, 0.72, 0.80, 0.08)
         FOVAL(0.46, 0.57, 0.54, 0.65)
     elif name == "sun":
-        FOVAL(0.40, 0.40, 0.60, 0.60)
+        OVAL(0.39, 0.39, 0.61, 0.61)
         for k in range(8):
             a = math.pi * 2 * k / 8
             x1, y1 = 0.5 + math.cos(a) * 0.30, 0.5 + math.sin(a) * 0.30
-            x2, y2 = 0.5 + math.cos(a) * 0.44, 0.5 + math.sin(a) * 0.44
+            x2, y2 = 0.5 + math.cos(a) * 0.47, 0.5 + math.sin(a) * 0.47
             _cap_line(d, [S * x1, S * y1, S * x2, S * y2], col, w)
     elif name == "moon":
         d.ellipse([S * 0.24, S * 0.16, S * 0.80, S * 0.84], fill=col)       # диск

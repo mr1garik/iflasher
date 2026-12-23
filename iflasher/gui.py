@@ -666,9 +666,9 @@ class StatTile(ctk.CTkFrame):
             tcol = 0
             self.grid_columnconfigure(0, weight=1)
         self.lbl = ctk.CTkLabel(self, text=label, font=font(11), text_color=MUTED, anchor="w")
-        self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 12), pady=(12, 0))
+        self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(13, 0))
         self.val = ctk.CTkLabel(self, text=value, font=font(19, True), text_color=TEXT, anchor="w")
-        self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 12), pady=(1, 13))
+        self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(3, 13))
 
     def set(self, label: str, value: str, kind: Optional[str] = None) -> None:
         self.lbl.configure(text=label)
@@ -1093,7 +1093,7 @@ class KVTable(Card):
         self.row = 0
         if title:
             ctk.CTkLabel(self, text=title, font=font(13, True), text_color=TEXT, anchor="w").grid(
-                row=0, column=0, columnspan=4, sticky="w", padx=14, pady=(12, 6))
+                row=0, column=0, columnspan=4, sticky="w", padx=16, pady=(14, 10))
             self.row = 1
 
     def set_rows(self, rows: list[tuple[str, str]]) -> None:
@@ -1104,9 +1104,9 @@ class KVTable(Card):
         for i, (label, value) in enumerate(rows):
             col = 0 if i % 2 == 0 else 2
             ctk.CTkLabel(self, text=label, font=font(12), text_color=MUTED, anchor="w").grid(
-                row=r, column=col, sticky="w", padx=(14, 6), pady=3)
+                row=r, column=col, sticky="w", padx=(16, 10), pady=5)
             ctk.CTkLabel(self, text=value, font=font(12, True), text_color=TEXT, anchor="w").grid(
-                row=r, column=col + 1, sticky="w", padx=(0, 14), pady=3)
+                row=r, column=col + 1, sticky="w", padx=(2, 16), pady=5)
             if col == 2 or i == len(rows) - 1:
                 r += 1
 
