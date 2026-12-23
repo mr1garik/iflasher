@@ -3802,6 +3802,8 @@ class MultiPage(ctk.CTkFrame):
         self.busy = False
         self.dl_mode = False          # идёт докачка прошивок (а не прошивка)
         self.cancel_requested = False
+        self._auto_id = None          # таймер авто-обнаружения новых телефонов
+        self._scanning = False        # идёт фоновый опрос списка устройств
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
@@ -3868,10 +3870,75 @@ class MultiPage(ctk.CTkFrame):
         else:
             self.show_devices(self.devices)  # пересобрать списки прошивок (могли добавить новые)
         self.update_info()
+        self._schedule_auto()
 
     def refresh(self) -> None:
         self.info.configure(text=tr("Поиск подключённых телефонов…", "Searching for connected phones…"))
         self.bg.run(list_devices, self.show_devices)
+
+    # ---------- авто-обнаружение «горячо» подключённых телефонов ----------
+    def _schedule_auto(self) -> None:
+        if self._auto_id is not None:
+            return
+        self._auto_id = self.after(2500, self._auto_poll)
+
+    def _auto_poll(self) -> None:
+        self._auto_id = None
+        try:
+            alive = self.winfo_exists()
+        except tk.TclError:
+            return
+        if not alive:
+            return
+        # опрашиваем только когда открыта именно вкладка «Прошивка» в режиме партии
+        on_multi = (getattr(self.app, "current_page", None) == "fw"
+                    and getattr(self.app.flash_page, "current", None) == FlashPage.MULTI)
+        if on_multi and not self.busy and not self.dl_mode and not self._scanning:
+            self._scanning = True
+
+            def done(devs):
+                self._scanning = False
+                try:
+                    self._merge_devices(devs)
+                except tk.TclError:
+                    pass
+
+            def fail(_e):
+                self._scanning = False
+
+            self.bg.run(list_devices, done, fail)
+        if alive:
+            self._schedule_auto()
+
+    def _merge_devices(self, devs: list[DeviceState]) -> None:
+        """Обновляет список при изменении набора телефонов, сохраняя выбор пользователя."""
+        if self.busy or self.dl_mode:
+            return
+        new_ecids = {d.ecid for d in devs if d.ecid}
+        cur_ecids = {d.ecid for d in self.devices if d.ecid}
+        if new_ecids == cur_ecids and len(devs) == len(self.devices):
+            return  # ничего не изменилось — не трогаем строки
+        # снимок выбора по ECID, чтобы не сбросить то, что пользователь уже настроил
+        snap = {}
+        for ecid, row in self.rows.items():
+            try:
+                snap[ecid] = (bool(row.include.get()), row.fw_menu.get(), row.act_menu.get())
+            except tk.TclError:
+                pass
+        self.show_devices(devs)
+        for ecid, row in self.rows.items():
+            if ecid in snap:
+                inc, fwl, actl = snap[ecid]
+                try:
+                    if fwl in row.fw_by_label:
+                        row.fw_menu.set(fwl)
+                    if actl in row.act_by_label:
+                        row.act_menu.set(actl)
+                    if row.firmwares:
+                        row.include.set(inc)
+                except tk.TclError:
+                    pass
+        self.update_info()
 
     def show_devices(self, devs: list[DeviceState]) -> None:
         self.devices = devs
@@ -4900,6 +4967,7 @@ class App(ctk.CTk):
         self.pages = {"device": self.device_page, "fw": self.flash_page,
                       "battery": self.battery_page, "log": self.log_page,
                       "settings": self.settings_page}
+        self.current_page = "device"
         for p in self.pages.values():
             p.grid(row=0, column=0, sticky="nsew")
 
@@ -4951,12 +5019,14 @@ class App(ctk.CTk):
     def show_page(self, key: str) -> None:
         # «multi» приходит с плитки на главной — открываем вкладку «Прошивка» в режиме партии
         if key == "multi":
+            self.current_page = "fw"
             self.flash_page.tkraise()
             self.flash_page.show_mode(FlashPage.MULTI)
             self._animate_page_in(self.flash_page)
             for k, b in self.nav.items():
                 b.set_active(k == "fw")
             return
+        self.current_page = key
         page = self.pages[key]
         page.tkraise()
         self._animate_page_in(page)
