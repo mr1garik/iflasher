@@ -191,7 +191,10 @@ def ring(size: int, frac: float, color_hex: str, track_hex: str,
         start, end = -90.0, -90.0 + frac * 360.0
         d.arc(box, start, end, fill=col, width=w)
         cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
-        rr = (box[2] - box[0]) / 2
+        # PIL рисует дугу шириной w ВНУТРЬ рамки, поэтому центральная линия дуги
+        # лежит на радиусе (половина рамки − w/2). Круглые концы ставим туда же,
+        # иначе они съезжают наружу «шариками» и дают зазор.
+        rr = (box[2] - box[0]) / 2 - w / 2
         for ang in (start, end):   # круглые концы дуги
             a = math.radians(ang)
             x, y = cx + rr * math.cos(a), cy + rr * math.sin(a)
