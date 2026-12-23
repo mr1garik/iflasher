@@ -97,6 +97,7 @@ BG = ("#F6F4F1", "#1A1613")
 SIDEBAR = ("#EFEAE3", "#221D19")
 CARD = ("#FFFFFF", "#26211D")
 BORDER = ("#ECE6DE", "#352E28")
+DIVIDER = ("#E4DCD1", "#39322B")           # разделитель на карточке — заметнее BORDER
 TEXT = ("#211C18", "#F3EEE9")
 MUTED = ("#5F574F", "#A69B90")            # вторичный текст, контрастнее для читаемости
 ACCENT = ("#E06231", "#F4784A")           # тёплый оранжевый — акцент
@@ -1273,15 +1274,21 @@ class KVTable(Card):
         for w in self.grid_slaves():
             if int(w.grid_info()["row"]) >= self.row:
                 w.destroy()
-        r = self.row
-        for i, (label, value) in enumerate(rows):
-            col = 0 if i % 2 == 0 else 2
-            ctk.CTkLabel(self, text=label, font=font(12), text_color=MUTED, anchor="w").grid(
-                row=r, column=col, sticky="w", padx=(16, 12), pady=6)
-            ctk.CTkLabel(self, text=value, font=font(12, True), text_color=TEXT, anchor="w").grid(
-                row=r, column=col + 1, sticky="w", padx=(0, 16), pady=6)
-            if col == 2 or i == len(rows) - 1:
-                r += 1
+        # группируем по две пары в визуальную строку и ставим тонкую линию между строками
+        visual = [rows[i:i + 2] for i in range(0, len(rows), 2)]
+        g = self.row
+        for vi, pair in enumerate(visual):
+            if vi > 0:
+                ctk.CTkFrame(self, height=2, corner_radius=0, fg_color=DIVIDER).grid(
+                    row=g, column=0, columnspan=4, sticky="ew", padx=16)
+                g += 1
+            for j, (label, value) in enumerate(pair):
+                col = 0 if j == 0 else 2
+                ctk.CTkLabel(self, text=label, font=font(12), text_color=MUTED, anchor="w").grid(
+                    row=g, column=col, sticky="w", padx=(16, 12), pady=7)
+                ctk.CTkLabel(self, text=value, font=font(12, True), text_color=TEXT, anchor="w").grid(
+                    row=g, column=col + 1, sticky="w", padx=(0, 16), pady=7)
+            g += 1
 
 
 # ---------- страница «Устройство» (дашборд) ----------
@@ -3326,7 +3333,7 @@ class BatteryPage(ctk.CTkFrame):
                                        replacement_guide())).pack(side="left", padx=4)
 
         # мастер проверки: «запомнить старую» → заменить АКБ → «проверить новую» (сравнение)
-        ctk.CTkFrame(repl, height=1, fg_color=BORDER).grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 8))
+        ctk.CTkFrame(repl, height=2, corner_radius=0, fg_color=DIVIDER).grid(row=3, column=0, sticky="ew", padx=14, pady=(2, 8))
         wiz = ctk.CTkFrame(repl, fg_color="transparent")
         wiz.grid(row=4, column=0, sticky="ew", padx=10, pady=(0, 6))
         wiz.grid_columnconfigure(2, weight=1)
@@ -4541,7 +4548,7 @@ class SettingsPage(ctk.CTkFrame):
                      justify="left", wraplength=560).grid(row=1, column=0, sticky="ew", padx=18, pady=(6, 8))
         ctk.CTkLabel(about, text=about_legal(), font=font(11), text_color=MUTED, anchor="w",
                      justify="left", wraplength=560).grid(row=2, column=0, sticky="ew", padx=18, pady=(0, 14))
-        ctk.CTkFrame(about, height=1, fg_color=BORDER).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 14))
+        ctk.CTkFrame(about, height=2, corner_radius=0, fg_color=DIVIDER).grid(row=3, column=0, sticky="ew", padx=18, pady=(0, 14))
         section_head(about, tr("Другие проекты", "Other projects")).grid(
             row=4, column=0, sticky="w", padx=18, pady=(0, 8))
         cards = ctk.CTkFrame(about, fg_color="transparent")
@@ -4555,7 +4562,7 @@ class SettingsPage(ctk.CTkFrame):
     def _row(self, parent, title: str, subtitle: str = "", first: bool = False, icon: Optional[str] = None):
         """Одна строка настройки: иконка + подпись (+пояснение) слева, контрол справа."""
         if not first:
-            ctk.CTkFrame(parent, height=1, fg_color=BORDER).pack(fill="x", padx=18)
+            ctk.CTkFrame(parent, height=2, corner_radius=0, fg_color=DIVIDER).pack(fill="x", padx=18)
         fr = ctk.CTkFrame(parent, fg_color="transparent")
         fr.pack(fill="x", padx=18, pady=14)
         fr.grid_columnconfigure(1, weight=1)
