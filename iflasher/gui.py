@@ -587,6 +587,30 @@ def save_config(cfg: dict[str, Any]) -> None:
         pass
 
 
+# Допустимые масштабы интерфейса: подпись → множитель
+UI_SCALES: list[tuple[str, str, float]] = [
+    ("Компактный", "Compact", 0.9),
+    ("Обычный", "Normal", 1.0),
+    ("Крупный", "Large", 1.15),
+    ("Очень крупный", "Extra large", 1.3),
+]
+
+
+def _apply_ui_scale(value: Any) -> float:
+    """Применить масштаб виджетов и окна. Возвращает использованный множитель."""
+    try:
+        scale = float(value or 1.0)
+    except (TypeError, ValueError):
+        scale = 1.0
+    scale = min(1.3, max(0.9, scale))
+    try:
+        ctk.set_widget_scaling(scale)
+        ctk.set_window_scaling(scale)
+    except Exception:  # noqa: BLE001
+        pass
+    return scale
+
+
 class Background:
     def __init__(self, root) -> None:
         self.root = root
@@ -1463,20 +1487,35 @@ class DevicePage(ctk.CTkFrame):
                         lambda _e: self.mode_exit_btn.configure(state="normal"))
 
     def _update_upgrade_card(self, d: DeviceState) -> None:
-        """Показать «Доступно обновление iOS», если есть более свежая подписанная версия."""
-        rfw = latest_signed(self.app.remote) if self.app.remote else None
+        """Показать «Доступно обновление iOS», если есть более свежая версия.
+
+        Основной источник — онлайн-каталог ipsw.me (новейшая подписанная версия).
+        Если каталог недоступен (нет сети) — офлайн-резерв: самая свежая уже
+        СКАЧАННАЯ прошивка для этой модели, новее текущей iOS.
+        """
         cur = d.ios_version or ""
-        show = bool(d.mode == "Normal" and rfw is not None and cur
-                    and version_tuple(rfw.version) > version_tuple(cur))
+        new_ver = None
+        rfw = latest_signed(self.app.remote) if self.app.remote else None
+        if rfw is not None:
+            new_ver = rfw.version
+        else:
+            try:
+                locals_ = [f for f in self.app.fw_page.firmware_pool() if f.fits(d.product_type)]
+                if locals_:
+                    new_ver = max(locals_, key=lambda f: f.version_tuple).version
+            except Exception:
+                new_ver = None
+        show = bool(d.mode == "Normal" and new_ver and cur
+                    and version_tuple(new_ver) > version_tuple(cur))
         if not show:
             self.upd.grid_remove()
             self._upd_ready = False
             return
         self.upd_title.configure(text=tr("Доступно обновление iOS", "iOS update available"))
         self.upd_body.configure(text=tr(
-            f"Сейчас iOS {cur} — доступна iOS {rfw.version}. Обновление сохранит ваши данные.",
-            f"Current iOS {cur} — iOS {rfw.version} is available. The update keeps your data."))
-        self.upd_btn.configure(text=tr(f"Обновить до iOS {rfw.version}", f"Update to iOS {rfw.version}"))
+            f"Сейчас iOS {cur} — доступна iOS {new_ver}. Обновление сохранит ваши данные.",
+            f"Current iOS {cur} — iOS {new_ver} is available. The update keeps your data."))
+        self.upd_btn.configure(text=tr(f"Обновить до iOS {new_ver}", f"Update to iOS {new_ver}"))
         first = not getattr(self, "_upd_ready", False)
         self.upd.grid()
         self._upd_ready = True
@@ -3952,15 +3991,67 @@ class SettingsPage(ctk.CTkFrame):
                                    "Program options and information about the app."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 6))
 
-        # ---- параметры (список строк: слева подпись, справа контрол) ----
-        section_head(body, tr("Основные", "General")).grid(
-            row=2, column=0, sticky="w", pady=(18, 8))
-        opt = Card(body)
-        opt.grid(row=3, column=0, sticky="ew")
-        opt.grid_columnconfigure(0, weight=1)
+        row = 2  # сквозной счётчик строк в body
+
+        # ============ Оформление ============
+        section_head(body, tr("Оформление", "Appearance")).grid(row=row, column=0, sticky="w", pady=(16, 8))
+        row += 1
+        look = Card(body)
+        look.grid(row=row, column=0, sticky="ew")
+        look.grid_columnconfigure(0, weight=1)
+        row += 1
+
+        # язык
+        _fr, left, right = self._row(look, tr("Язык", "Language"),
+                                     tr("Язык интерфейса программы.", "Interface language."),
+                                     first=True, icon="globe")
+        self.lang_seg = ctk.CTkSegmentedButton(right, values=["RU", "EN"], command=self.app.set_language,
+                                               font=font(12), fg_color=BORDER, unselected_color=BORDER,
+                                               text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
+                                               width=120, height=32)
+        self.lang_seg.set("EN" if get_lang() == "en" else "RU")
+        self.lang_seg.pack()
+
+        # тема
+        _fr, left, right = self._row(look, tr("Тема оформления", "Theme"),
+                                     tr("Светлая, тёмная или как в системе.",
+                                        "Light, dark or follow the system."), icon="theme")
+        self.theme_seg = ctk.CTkSegmentedButton(
+            right, values=[tr("Авто", "Auto"), tr("Светлая", "Light"), tr("Тёмная", "Dark")],
+            command=self.app.set_theme, font=font(12), fg_color=BORDER, unselected_color=BORDER,
+            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
+        self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"), self.app._theme_labels["system"]))
+        self.theme_seg.pack()
+
+        # размер интерфейса (масштаб виджетов)
+        _fr, left, right = self._row(look, tr("Размер интерфейса", "Interface size"),
+                                     tr("Крупнее — удобнее читать; компактнее — больше помещается на экране.",
+                                        "Larger is easier to read; compact fits more on screen."), icon="layers")
+        self.scale_seg = ctk.CTkSegmentedButton(
+            right, values=[tr(ru, en) for ru, en, _ in UI_SCALES], command=self.set_ui_scale,
+            font=font(12), fg_color=BORDER, unselected_color=BORDER,
+            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
+        self.scale_seg.set(self._scale_label())
+        self.scale_seg.pack()
+
+        # уменьшить движение (отключить анимации для слабых ПК)
+        _fr, left, right = self._row(look, tr("Уменьшить движение", "Reduce motion"),
+                                     tr("Отключить плавные переходы и анимации — для слабых ПК.",
+                                        "Turn off smooth transitions and animations — for slow PCs."),
+                                     icon="arrow")
+        self.motion_var = ctk.BooleanVar(value=bool(self.cfg.get("reduce_motion", False)))
+        self._switch(right, self.motion_var, self.toggle_reduce_motion)
+
+        # ============ Прошивки ============
+        section_head(body, tr("Прошивки", "Firmware")).grid(row=row, column=0, sticky="w", pady=(20, 8))
+        row += 1
+        fwc = Card(body)
+        fwc.grid(row=row, column=0, sticky="ew")
+        fwc.grid_columnconfigure(0, weight=1)
+        row += 1
 
         # папка для прошивок
-        _fr, left, right = self._row(opt, tr("Папка для прошивок", "Firmware folder"),
+        _fr, left, right = self._row(fwc, tr("Папка для прошивок", "Firmware folder"),
                                      tr("Куда скачивать и где искать файлы .ipsw.",
                                         "Where .ipsw files are downloaded and looked up."),
                                      first=True, icon="disk")
@@ -3974,7 +4065,7 @@ class SettingsPage(ctk.CTkFrame):
         self.folder_open.pack(anchor="w", pady=(6, 0))
 
         # источник прошивок (откуда берутся файлы)
-        _fr, left, right = self._row(opt, tr("Источник прошивок", "Firmware source"),
+        _fr, left, right = self._row(fwc, tr("Источник прошивок", "Firmware source"),
                                      tr("Список версий — из каталога ipsw.me; сами файлы .ipsw "
                                         "скачиваются напрямую с серверов Apple и подписаны Apple. "
                                         "Можно и просто положить свои .ipsw в папку выше — "
@@ -3986,66 +4077,74 @@ class SettingsPage(ctk.CTkFrame):
                                      icon="download")
         Badge(right, tr("Apple + ipsw.me", "Apple + ipsw.me"), "info").pack()
 
-        # язык
-        _fr, left, right = self._row(opt, tr("Язык", "Language"),
-                                     tr("Язык интерфейса программы.", "Interface language."), icon="globe")
-        self.lang_seg = ctk.CTkSegmentedButton(right, values=["RU", "EN"], command=self.app.set_language,
-                                               font=font(12), fg_color=BORDER, unselected_color=BORDER,
-                                               text_color=TEXT, selected_color=CARD, selected_hover_color=CARD,
-                                               width=120, height=32)
-        self.lang_seg.set("EN" if get_lang() == "en" else "RU")
-        self.lang_seg.pack()
-
-        # тема
-        _fr, left, right = self._row(opt, tr("Оформление", "Appearance"),
-                                     tr("Светлая, тёмная или как в системе.",
-                                        "Light, dark or follow the system."), icon="theme")
-        self.theme_seg = ctk.CTkSegmentedButton(
-            right, values=[tr("Авто", "Auto"), tr("Светлая", "Light"), tr("Тёмная", "Dark")],
-            command=self.app.set_theme, font=font(12), fg_color=BORDER, unselected_color=BORDER,
-            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
-        self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"), self.app._theme_labels["system"]))
-        self.theme_seg.pack()
+        # ============ Обновления и уведомления ============
+        section_head(body, tr("Обновления и уведомления", "Updates & notifications")).grid(
+            row=row, column=0, sticky="w", pady=(20, 8))
+        row += 1
+        upc = Card(body)
+        upc.grid(row=row, column=0, sticky="ew")
+        upc.grid_columnconfigure(0, weight=1)
+        row += 1
 
         # автообновление
-        _fr, left, right = self._row(opt, tr("Проверять обновления", "Check for updates"),
-                                     tr("Искать новую версию при запуске программы.",
-                                        "Look for a new version when the program starts."), icon="refresh")
+        _fr, left, right = self._row(upc, tr("Проверять обновления", "Check for updates"),
+                                     tr("Искать новую версию программы при запуске.",
+                                        "Look for a new version when the program starts."),
+                                     first=True, icon="refresh")
         self.auto_var = ctk.BooleanVar(value=bool(self.cfg.get("auto_update", True)))
-        ctk.CTkSwitch(right, text="", variable=self.auto_var, command=self.toggle_auto_update,
-                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
-                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+        self._switch(right, self.auto_var, self.toggle_auto_update)
 
         # уведомлять о завершении длительных операций
-        _fr, left, right = self._row(opt, tr("Уведомлять о завершении", "Notify when done"),
+        _fr, left, right = self._row(upc, tr("Уведомлять о завершении", "Notify when done"),
                                      tr("Звук и системное уведомление, когда прошивка или загрузка завершилась.",
                                         "Sound and a system notification when flashing or a download finishes."),
                                      icon="check")
         self.notify_var = ctk.BooleanVar(value=bool(self.cfg.get("notify_done", True)))
-        ctk.CTkSwitch(right, text="", variable=self.notify_var, command=self.toggle_notify_done,
-                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
-                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+        self._switch(right, self.notify_var, self.toggle_notify_done)
 
-        # уменьшить движение (отключить анимации для слабых ПК)
-        _fr, left, right = self._row(opt, tr("Уменьшить движение", "Reduce motion"),
-                                     tr("Отключить плавные переходы и анимации — для слабых ПК.",
-                                        "Turn off smooth transitions and animations — for slow PCs."),
-                                     icon="arrow")
-        self.motion_var = ctk.BooleanVar(value=bool(self.cfg.get("reduce_motion", False)))
-        ctk.CTkSwitch(right, text="", variable=self.motion_var, command=self.toggle_reduce_motion,
-                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
-                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
-
-        # проверить сейчас
-        _fr, left, right = self._row(opt, tr("Текущая версия", "Current version"), f"v{__version__}", icon="info")
+        # текущая версия + проверить сейчас
+        _fr, left, right = self._row(upc, tr("Текущая версия", "Current version"), f"v{__version__}", icon="info")
         secondary_button(right, tr("Проверить сейчас", "Check now"),
                          lambda: self.app._check_update(silent=False), width=150).pack()
 
-        # ---- о программе ----
-        section_head(body, tr("О программе", "About")).grid(
-            row=4, column=0, sticky="w", pady=(20, 8))
+        # ============ Дополнительно ============
+        section_head(body, tr("Дополнительно", "Advanced")).grid(row=row, column=0, sticky="w", pady=(20, 8))
+        row += 1
+        adv = Card(body)
+        adv.grid(row=row, column=0, sticky="ew")
+        adv.grid_columnconfigure(0, weight=1)
+        row += 1
+
+        # горячие клавиши (справка)
+        _fr, left, right = self._row(adv, tr("Горячие клавиши", "Keyboard shortcuts"),
+                                     tr("1–4 — вкладки · F5 — обновить устройство · Esc — назад.",
+                                        "1–4 — tabs · F5 — refresh device · Esc — back."),
+                                     first=True, icon="chip")
+        Badge(right, tr("Всегда включены", "Always on"), "info").pack()
+
+        # файл настроек
+        _fr, left, right = self._row(adv, tr("Файл настроек", "Settings file"),
+                                     tr("Все параметры хранятся в одном файле JSON.",
+                                        "All options are stored in a single JSON file."), icon="gear")
+        secondary_button(right, tr("Открыть", "Open"), self._open_config, width=120).pack()
+        chip = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=8)
+        chip.pack(anchor="w", fill="x", pady=(10, 0))
+        ctk.CTkLabel(chip, text=str(CONFIG), font=mono(11), text_color=MUTED,
+                     anchor="w", justify="left", wraplength=360).pack(anchor="w", fill="x", padx=10, pady=6)
+
+        # сброс настроек
+        _fr, left, right = self._row(adv, tr("Сбросить настройки", "Reset settings"),
+                                     tr("Вернуть все параметры к значениям по умолчанию. Скачанные прошивки не трогаем.",
+                                        "Restore all options to defaults. Downloaded firmware is left untouched."),
+                                     icon="refresh")
+        secondary_button(right, tr("Сбросить", "Reset"), self.reset_settings, danger=True, width=120).pack()
+
+        # ============ О программе ============
+        section_head(body, tr("О программе", "About")).grid(row=row, column=0, sticky="w", pady=(20, 8))
+        row += 1
         about = Card(body)
-        about.grid(row=5, column=0, sticky="ew")
+        about.grid(row=row, column=0, sticky="ew")
+        row += 1
         about.grid_columnconfigure(0, weight=1)
         head = ctk.CTkFrame(about, fg_color="transparent")
         head.grid(row=0, column=0, sticky="ew", padx=18, pady=(16, 6))
@@ -4098,6 +4197,59 @@ class SettingsPage(ctk.CTkFrame):
         right = ctk.CTkFrame(fr, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(16, 0))
         return fr, left, right
+
+    def _switch(self, right, var, command):
+        """Единый стиль переключателя-тумблера."""
+        return ctk.CTkSwitch(right, text="", variable=var, command=command,
+                             onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
+                             button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+
+    def _scale_label(self) -> str:
+        try:
+            val = float(self.cfg.get("ui_scale", 1.0) or 1.0)
+        except (TypeError, ValueError):
+            val = 1.0
+        best = min(UI_SCALES, key=lambda s: abs(s[2] - val))
+        return tr(best[0], best[1])
+
+    def set_ui_scale(self, label: str) -> None:
+        mult = next((m for ru, en, m in UI_SCALES if tr(ru, en) == label), 1.0)
+        self.cfg["ui_scale"] = mult
+        save_config(self.cfg)
+        _apply_ui_scale(mult)
+
+    def _open_config(self) -> None:
+        """Открыть файл настроек в системном приложении (создаём, если его ещё нет)."""
+        try:
+            if not CONFIG.exists():
+                save_config(self.cfg)
+            if sys.platform.startswith("win"):
+                os.startfile(str(CONFIG))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(CONFIG)])
+            else:
+                subprocess.Popen(["xdg-open", str(CONFIG)])
+        except Exception:  # noqa: BLE001
+            messagebox.showinfo(tr("Файл настроек", "Settings file"), str(CONFIG))
+
+    def reset_settings(self) -> None:
+        """Сбросить все параметры к значениям по умолчанию (скачанные прошивки не трогаем)."""
+        if not messagebox.askyesno(
+                tr("Сбросить настройки", "Reset settings"),
+                tr("Вернуть все параметры к значениям по умолчанию? "
+                   "Скачанные прошивки останутся на месте.",
+                   "Restore all options to defaults? Downloaded firmware will stay.")):
+            return
+        try:
+            CONFIG.unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.cfg.clear()
+        self.app.cfg = self.cfg
+        messagebox.showinfo(
+            tr("Готово", "Done"),
+            tr("Настройки сброшены. Перезапустите программу, чтобы изменения вступили в силу полностью.",
+               "Settings have been reset. Restart the app to apply everything."))
 
     def _set_folder_label(self) -> None:
         folder = self.cfg.get("library", "")
@@ -4160,6 +4312,7 @@ class SettingsPage(ctk.CTkFrame):
             self.lang_seg.set("EN" if get_lang() == "en" else "RU")
             self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"),
                                                           self.app._theme_labels["system"]))
+            self.scale_seg.set(self._scale_label())
         except tk.TclError:
             pass
 
@@ -4183,6 +4336,7 @@ class App(ctk.CTk):
         self.cfg = load_config()
         set_lang(self.cfg.get("lang", "ru"))
         ctk.set_appearance_mode({"light": "light", "dark": "dark"}.get(self.cfg.get("theme"), "system"))
+        _apply_ui_scale(self.cfg.get("ui_scale", 1.0))
         self.title("iFlasher")
         self._set_window_icon()
         self.geometry("1040x700")
