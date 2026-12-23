@@ -345,6 +345,8 @@ class JellyfishVisual(ctk.CTkCanvas):
         self._energy = 0.18        # текущая «энергия» (скорость пульса)
         self._base = 0.18          # спокойный базовый уровень
         self._run = False
+        self._mood = "swim"        # swim | ok (успех) | bad (ошибка)
+        self._hop = 0.0            # затухающий «подскок» радости
         self._sync_bg()
 
     def _sync_bg(self) -> None:
@@ -364,6 +366,28 @@ class JellyfishVisual(ctk.CTkCanvas):
     def set_calm(self, calm: float) -> None:
         """Базовый ритм покоя: 0 — почти замирает, 1 — бодро плавает."""
         self._base = max(0.05, min(1.0, calm))
+
+    def celebrate(self) -> None:
+        """Успех: медуза радостно подскакивает и бодро плавает (зеленеет)."""
+        self._mood = "ok"
+        self._energy = 1.0
+        self._base = 0.5
+        self._hop = 1.0
+        if not self._run:
+            self.start()
+
+    def droop(self) -> None:
+        """Ошибка: медуза поникает — щупальца обвисают, ритм затихает."""
+        self._mood = "bad"
+        self._energy = 0.0
+        self._base = 0.06
+        self._hop = 0.0
+        if not self._run:
+            self.start()
+
+    def reset_mood(self) -> None:
+        self._mood = "swim"
+        self._hop = 0.0
 
     def start(self) -> None:
         if self._run:
@@ -388,7 +412,11 @@ class JellyfishVisual(ctk.CTkCanvas):
             return
         # энергия тянется к базовому уровню (затухание)
         self._energy += (self._base - self._energy) * 0.04
-        speed = 0.10 + 0.55 * self._energy
+        self._hop *= 0.90          # «подскок» радости плавно гаснет
+        if self._mood == "bad":
+            speed = 0.05 + 0.08 * self._energy     # поникла — медленно
+        else:
+            speed = 0.10 + 0.55 * self._energy
         self._phase += speed
         self._draw()
         self.after(33, self._tick)
@@ -400,25 +428,42 @@ class JellyfishVisual(ctk.CTkCanvas):
         cx = S / 2
         e = self._energy
         ph = self._phase
-        col = _resolve(self.color)
+        mood = self._mood
+        if mood == "ok":                          # успех — зеленеет
+            col = _resolve(("#2CA866", "#52C98A"))
+            gloss = "#CFEBD8"
+        elif mood == "bad":                        # ошибка — тускнеет
+            col = _resolve(("#C06B55", "#D08A76"))
+            gloss = "#EAC8BC"
+        else:
+            col = _resolve(self.color)
+            gloss = "#F7CBB6"
         pulse = math.sin(ph)                      # -1..1, фаза «реактивного» толчка
+        if mood == "bad":
+            pulse *= 0.30                          # еле «дышит»
         # горизонтальный дрейф — чуть сильнее при высокой энергии
         drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e)
+        if mood == "bad":
+            drift *= 0.30
         cx = cx + drift
         # реактивный ход: на сжатии купола (pulse -> +1) тело подаётся вверх,
         # на расправлении — опускается; плюс лёгкое медленное покачивание
-        swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        if mood == "bad":
+            swim = math.sin(ph * 0.5) * S * 0.01   # почти не плывёт
+        else:
+            swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        hop_lift = -self._hop * S * 0.18           # «подскок» радости вверх
+        sink = S * 0.05 if mood == "bad" else 0.0  # поникла — чуть опустилась
         base_w = S * 0.56
         base_h = S * 0.40
         w = base_w * (1 + 0.11 * pulse)           # толчок: уже+выше -> шире+ниже
         h = base_h * (1 - 0.11 * pulse)
-        dome_top = S * 0.17 + swim
+        dome_top = S * 0.17 + swim + hop_lift + sink
         bell_bottom = dome_top + h
         # купол (верхняя половина эллипса)
         self.create_arc(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h,
                         start=0, extent=180, style="chord", fill=col, outline=col)
         # светлый блик на куполе (сдвинут влево-вверх, как глянец)
-        gloss = "#F7CBB6"
         gw, gh = w * 0.22, h * 0.5
         gcx, gcy = cx - w * 0.16, dome_top + h * 0.42
         self.create_oval(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2,
@@ -433,13 +478,18 @@ class JellyfishVisual(ctk.CTkCanvas):
         # щупальца тянутся за телом (lean против дрейфа — как в воде)
         lean = -drift * 0.7
         amp = S * (0.03 + 0.08 * e)
+        length_k = 1.0
+        if mood == "bad":                 # обвисли — почти без волны, прямее и длиннее
+            amp *= 0.10
+            lean = 0.0
+            length_k = 1.20
         lw = max(2, int(S * 0.042))
         # длинные волнистые щупальца
         n = 7
         for i in range(n):
             bx = cx - w * 0.34 + i * (w * 0.68 / (n - 1))
             lag = i * 0.6
-            length = S * (0.30 + 0.08 * math.sin(i * 1.7))   # разная длина
+            length = S * (0.30 + 0.08 * math.sin(i * 1.7)) * length_k   # разная длина
             pts = []
             seg = 8
             for j in range(seg + 1):
@@ -2070,7 +2120,14 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.grid_remove()
             self.log_btn.configure(text=tr("Подробности ▾", "Details ▾"))
 
-    def set_busy(self, busy: bool, title: str = "") -> None:
+    def _hide_prog(self) -> None:
+        if self.busy:
+            return
+        self.prog_jelly.stop()
+        self.prog_jelly.reset_mood()
+        self.prog.grid_remove()
+
+    def set_busy(self, busy: bool, title: str = "", outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.update_btn.configure(state="disabled" if busy else "normal")
@@ -2090,6 +2147,16 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
             self.prog_jelly.start()
+        elif outcome == "ok":
+            # успех: медуза радуется, карточка задерживается на пару секунд
+            self.prog_bar.set(1.0)
+            self.prog_pct.configure(text="100%")
+            self.prog_jelly.celebrate()
+            self.after(4500, self._hide_prog)
+        elif outcome == "bad":
+            # ошибка: медуза поникает
+            self.prog_jelly.droop()
+            self.after(5000, self._hide_prog)
         else:
             self.prog_jelly.stop()
             self.prog.grid_remove()
@@ -2479,7 +2546,7 @@ class FirmwarePage(ctk.CTkFrame):
         mode_key = "erase" if mode is Mode.ERASE else "update"
 
         def done(_):
-            self.set_busy(False)
+            self.set_busy(False, outcome="ok")
             self.status.configure(text=tr("Готово! Телефон перезагружается.", "Done! The phone is restarting."))
             self.render_list()
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
@@ -2491,7 +2558,7 @@ class FirmwarePage(ctk.CTkFrame):
                                                          "Flashing complete. Wait for the phone to turn on."))
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
                            build=fw.build or "", mode=mode_key, result="error", detail=str(e)[:200])
