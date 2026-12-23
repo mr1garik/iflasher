@@ -287,7 +287,7 @@ def _load_bundled_fonts() -> set[str]:
     fdir = base / "iflasher" / "assets" / "fonts"
     loaded: set[str] = set()
     families = {
-        "DejaVu Sans": ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+        "Noto Sans": ("NotoSans-Regular.ttf", "NotoSans-Medium.ttf", "NotoSans-Bold.ttf"),
         "Inter": ("Inter-Regular.otf", "Inter-Medium.otf", "Inter-Bold.otf"),
     }
     for fam, files in families.items():
@@ -303,10 +303,10 @@ def _load_bundled_fonts() -> set[str]:
 
 
 def _ui_font_family() -> str:
-    """Шрифт интерфейса: крупный читаемый DejaVu Sans, иначе Inter, иначе системный."""
+    """Шрифт интерфейса: читаемый Noto Sans (с кириллицей), иначе Inter, иначе системный."""
     loaded = _load_bundled_fonts()
-    if "DejaVu Sans" in loaded:
-        return "DejaVu Sans"
+    if "Noto Sans" in loaded:
+        return "Noto Sans"
     if "Inter" in loaded:
         return "Inter"
     if sys.platform.startswith("win"):

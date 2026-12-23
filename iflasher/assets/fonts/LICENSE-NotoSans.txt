@@ -1,0 +1,9 @@
+Шрифт Noto Sans — свободный, под лицензией SIL Open Font License 1.1 (OFL).
+Noto Sans is licensed under the SIL Open Font License, Version 1.1 (OFL).
+
+Разрешены использование, встраивание, изменение и распространение, в т.ч. в
+составе программ. Полный текст лицензии: https://openfontlicense.org
+
+Начертания получены как статические экземпляры из вариативного Noto Sans
+(© Google), оси зафиксированы: wght = 400 / 500 / 700, wdth = 100.
+Файлы: NotoSans-Regular.ttf, NotoSans-Medium.ttf, NotoSans-Bold.ttf.
