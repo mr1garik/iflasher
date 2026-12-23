@@ -1603,6 +1603,7 @@ class FirmwarePage(ctk.CTkFrame):
         self.manual: list[IpswInfo] = []  # файлы, выбранные вручную (разовые)
         self.rows: list[ctk.CTkFrame] = []
         self.selected: Optional[IpswInfo] = None
+        self.filter_text = ""
         self.busy = False
         self.cancel_requested = False
         self.grid_columnconfigure(0, weight=1)
@@ -1636,13 +1637,18 @@ class FirmwarePage(ctk.CTkFrame):
         # панель над таблицей
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
-        bar.grid_columnconfigure(1, weight=1)
+        bar.grid_columnconfigure(2, weight=1)
         ctk.CTkLabel(bar, text=tr("Доступные прошивки", "Available firmware"), font=font(15, True),
                      text_color=TEXT).grid(row=0, column=0, sticky="w")
+        self.search = ctk.CTkEntry(bar, placeholder_text=tr("Поиск версии…", "Search version…"),
+                                   font=font(12), width=190, height=30, corner_radius=8,
+                                   fg_color=CARD, border_color=BORDER)
+        self.search.grid(row=0, column=1, sticky="w", padx=(12, 8))
+        self.search.bind("<KeyRelease>", self._on_search)
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
-        self.folder_lbl.grid(row=0, column=1, sticky="e", padx=8)
-        link_button(bar, tr("Папка с прошивками", "Firmware folder"), self.choose_folder).grid(row=0, column=2)
-        link_button(bar, tr("Обновить список", "Refresh list"), self.scan).grid(row=0, column=3)
+        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=8)
+        link_button(bar, tr("Папка с прошивками", "Firmware folder"), self.choose_folder).grid(row=0, column=3)
+        link_button(bar, tr("Обновить список", "Refresh list"), self.scan).grid(row=0, column=4)
 
         # таблица
         table = Card(self)
@@ -1868,6 +1874,25 @@ class FirmwarePage(ctk.CTkFrame):
 
         self.bg.run(work, done, lambda e: (self.status.configure(text=""), self.show_banner(str(e))))
 
+    def _on_search(self, _e=None) -> None:
+        q = self.search.get().strip().lower()
+        if q == self.filter_text:
+            return
+        self.filter_text = q
+        self.render_list()
+
+    def _clear_search(self) -> None:
+        self.search.delete(0, "end")
+        self.filter_text = ""
+        self.render_list()
+
+    def _match_filter(self, fw: IpswInfo) -> bool:
+        q = self.filter_text
+        if not q:
+            return True
+        hay = f"ios {fw.version} {fw.build} " + " ".join(model_name(t) for t in fw.product_types)
+        return q in hay.lower()
+
     def visible_firmwares(self) -> list[IpswInfo]:
         d = self.app.device
         if d and d.product_type:
@@ -1877,7 +1902,8 @@ class FirmwarePage(ctk.CTkFrame):
         # добавленные вручную файлы показываем всегда (даже если не из папки / другой модели)
         paths = {i.path for i in items}
         extra = [f for f in self.manual if f.path not in paths]
-        return sorted(items + extra, key=lambda i: i.version_tuple, reverse=True)
+        allf = sorted(items + extra, key=lambda i: i.version_tuple, reverse=True)
+        return [f for f in allf if self._match_filter(f)]
 
     def firmware_pool(self) -> list[IpswInfo]:
         """Все известные прошивки (библиотека + добавленные вручную), без привязки к модели.
@@ -1899,6 +1925,16 @@ class FirmwarePage(ctk.CTkFrame):
         if not items:
             empty = ctk.CTkFrame(self.list, fg_color="transparent")
             empty.grid(row=0, column=0, pady=30)
+            if self.filter_text:
+                ctk.CTkLabel(empty, text=tr("Ничего не найдено", "Nothing found"),
+                             font=font(14, True), text_color=TEXT).pack()
+                ctk.CTkLabel(empty, text=tr(f"По запросу «{self.filter_text}» прошивок нет. Измените запрос.",
+                                            f"No firmware for \u00ab{self.filter_text}\u00bb. Change the query."),
+                             font=font(12), text_color=MUTED).pack(pady=(4, 12))
+                link_button(empty, tr("Сбросить поиск", "Clear search"), self._clear_search).pack()
+                self.selected = None
+                self.hero.grid_remove()
+                return
             ctk.CTkLabel(empty, text=tr("Подходящих прошивок нет", "No matching firmware"),
                          font=font(14, True), text_color=TEXT).pack()
             hint = (tr("Выберите папку с .ipsw (можно на внешнем диске).",
@@ -2066,6 +2102,9 @@ class FirmwarePage(ctk.CTkFrame):
         def done(path):
             self.set_busy(False)
             self.status.configure(text=tr(f"Скачано: {path.name}", f"Downloaded: {path.name}"))
+            self.app.notify_done(tr("Загрузка завершена", "Download complete"),
+                                 tr(f"iOS {fw.version} скачана и проверена.",
+                                    f"iOS {fw.version} downloaded and verified."))
             self.scan()
 
         def fail(e):
@@ -2126,12 +2165,18 @@ class FirmwarePage(ctk.CTkFrame):
             self.set_busy(False)
             self.status.configure(text=tr("Готово! Телефон перезагружается.", "Done! The phone is restarting."))
             self.render_list()
+            self.app.notify_done(tr("Прошивка завершена", "Flashing complete"),
+                                 tr("iPhone перезагружается — дождитесь включения.",
+                                    "The iPhone is restarting — wait for it to turn on."))
             messagebox.showinfo(tr("Готово", "Done"), tr("Прошивка завершена. Дождитесь включения телефона.",
                                                          "Flashing complete. Wait for the phone to turn on."))
 
         def fail(e):
             self.set_busy(False)
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
+            self.app.notify_done(tr("Прошивка не удалась", "Flashing failed"),
+                                 tr("Произошла ошибка. Откройте программу для подробностей.",
+                                    "An error occurred. Open the app for details."))
             messagebox.showerror(tr("Ошибка", "Error"), str(e))
 
         self.bg.run(work, done, fail)
@@ -3014,7 +3059,7 @@ class BatteryPage(ctk.CTkFrame):
         self.last_ioreg: dict = {}
         self._before: Optional[BatteryReport] = None  # «старая» АКБ для сравнения при замене
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(4, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
@@ -3034,9 +3079,15 @@ class BatteryPage(ctk.CTkFrame):
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
         self.check_btn.grid(row=0, column=5, padx=(8, 0))
 
+        # прокручиваемое тело — чтобы плитки, карточка здоровья, таблица, блок
+        # замены и находки помещались при любом размере окна
+        self.body = ctk.CTkScrollableFrame(self, fg_color="transparent")
+        self.body.grid(row=1, column=0, sticky="nsew")
+        self.body.grid_columnconfigure(0, weight=1)
+
         # ряд плиток-показателей (как на «Устройстве»)
-        self.tiles = ctk.CTkFrame(self, fg_color="transparent")
-        self.tiles.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.tiles = ctk.CTkFrame(self.body, fg_color="transparent")
+        self.tiles.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         self.tiles.grid_columnconfigure((0, 1, 2, 3), weight=1, uniform="bt")
         self.tile_health = StatTile(self.tiles, tr("Здоровье", "Health"), icon="health")
         self.tile_health.grid(row=0, column=0, sticky="ew", padx=(0, 6))
@@ -3047,15 +3098,36 @@ class BatteryPage(ctk.CTkFrame):
         self.tile_pair = StatTile(self.tiles, tr("Привязка", "Pairing"), icon="lock")
         self.tile_pair.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
-        self.table = KVTable(self, tr("Показатели", "Readings"))
+        # наглядная карточка здоровья: крупный процент + цветная полоса
+        self.health_card = Card(self.body)
+        self.health_card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
+        self.health_card.grid_columnconfigure(0, weight=1)
+        hhead = ctk.CTkFrame(self.health_card, fg_color="transparent")
+        hhead.grid(row=0, column=0, sticky="ew", padx=16, pady=(14, 0))
+        hhead.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(hhead, text=tr("Здоровье аккумулятора", "Battery health"),
+                     font=font(13, True), text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
+        self.health_verdict = Badge(hhead, tr("не проверено", "not checked"), "info")
+        self.health_verdict.grid(row=0, column=2, sticky="e")
+        self.health_big = ctk.CTkLabel(self.health_card, text="—", font=font(30, True),
+                                       text_color=ACCENT, anchor="w")
+        self.health_big.grid(row=1, column=0, sticky="w", padx=16, pady=(2, 2))
+        self.health_bar = ctk.CTkProgressBar(self.health_card, height=12, corner_radius=6,
+                                             progress_color=ACCENT)
+        self.health_bar.set(0)
+        self.health_bar.grid(row=2, column=0, sticky="ew", padx=16, pady=(4, 4))
+        self.health_sub = ctk.CTkLabel(self.health_card, text="", font=font(11), text_color=MUTED, anchor="w")
+        self.health_sub.grid(row=3, column=0, sticky="w", padx=16, pady=(0, 14))
+
+        self.table = KVTable(self.body, tr("Показатели", "Readings"))
         self.table.grid(row=2, column=0, sticky="ew")
 
-        # пустое состояние — пока не нажали «Проверить» (в строке результатов, под карточкой замены)
+        # пустое состояние — пока не нажали «Проверить» (оверлей поверх тела)
         self.empty = self._build_empty(self)
-        self.empty.grid(row=4, column=0, sticky="nsew")
+        self.empty.grid(row=1, column=0, sticky="nsew")
 
         # блок замены
-        repl = Card(self)
+        repl = Card(self.body)
         repl.grid(row=3, column=0, sticky="ew", pady=10)
         repl.grid_columnconfigure(0, weight=1)
         head = ctk.CTkFrame(repl, fg_color="transparent")
@@ -3091,8 +3163,8 @@ class BatteryPage(ctk.CTkFrame):
                                         font=font(11), text_color=MUTED, anchor="w")
         self.before_chip.grid(row=0, column=2, sticky="w", padx=10)
 
-        self.findings = ctk.CTkScrollableFrame(self, fg_color="transparent", label_text="")
-        self.findings.grid(row=4, column=0, sticky="nsew")
+        self.findings = ctk.CTkFrame(self.body, fg_color="transparent")
+        self.findings.grid(row=4, column=0, sticky="ew", pady=(4, 0))
         self.findings.grid_columnconfigure(0, weight=1)
 
         self._show_empty(True)
@@ -3117,16 +3189,11 @@ class BatteryPage(ctk.CTkFrame):
 
     def _show_empty(self, empty: bool) -> None:
         if empty:
-            self.table.grid_remove()
-            self.findings.grid_remove()
-            self.tiles.grid_remove()
-            self.grid_rowconfigure(4, weight=1)
+            self.body.grid_remove()
             self.empty.grid()
         else:
             self.empty.grid_remove()
-            self.tiles.grid()
-            self.table.grid()
-            self.findings.grid()
+            self.body.grid()
 
     def refresh(self) -> None:
         from iflasher.device import read_battery_report
@@ -3265,6 +3332,24 @@ class BatteryPage(ctk.CTkFrame):
         hv = r.health_percent
         hkind = None if hv is None else ("ok" if hv >= 90 else "warn" if hv >= 80 else "bad")
         self.tile_health.set(tr("Здоровье", "Health"), f(hv, "%"), hkind)
+
+        # наглядная карточка здоровья
+        hcol = BADGE[hkind][1] if hkind else MUTED
+        self.health_big.configure(text=f(hv, "%"), text_color=hcol)
+        self.health_bar.configure(progress_color=hcol)
+        ease_bar(self.health_bar, (hv or 0) / 100.0)
+        hverdict = {"ok": (tr("Хорошее", "Good"), "ok"),
+                    "warn": (tr("Среднее", "Fair"), "warn"),
+                    "bad": (tr("Требует замены", "Replace soon"), "bad")}.get(
+            hkind, (tr("нет данных", "no data"), "info"))
+        self.health_verdict.set(*hverdict)
+        cap = ""
+        if r.full_charge_capacity and r.design_capacity:
+            cap = tr(f"Фактическая {r.full_charge_capacity} из {r.design_capacity}{mah}",
+                     f"Full-charge {r.full_charge_capacity} of {r.design_capacity}{mah}")
+        cyc = tr(f"{r.cycle_count} циклов", f"{r.cycle_count} cycles") if r.cycle_count is not None else ""
+        self.health_sub.configure(text="  ·  ".join(p for p in (cap, cyc) if p) or
+                                  tr("Подробные показатели — в таблице ниже.", "Detailed readings below."))
         self.tile_cycles.set(tr("Циклы", "Cycles"), f(r.cycle_count))
         self.tile_temp.set(tr("Температура", "Temperature"), f(r.temperature_c, " °C"))
         self.tile_pair.set(tr("Привязка", "Pairing"), pairing_text, badge[1])
@@ -3772,6 +3857,8 @@ class MultiPage(ctk.CTkFrame):
         def done(_):
             self.set_busy(False)
             ok = sum(1 for r in self.rows.values() if "✓" in r.badge.cget("text"))
+            self.app.notify_done(tr("Пакетная прошивка завершена", "Batch flashing complete"),
+                                 tr(f"Успешно: {ok} из {total}.", f"Succeeded: {ok} of {total}."))
             messagebox.showinfo(tr("Готово", "Done"),
                                 tr(f"Прошивка завершена. Успешно: {ok} из {total}.",
                                    f"Flashing complete. Succeeded: {ok} of {total}."))
@@ -3929,6 +4016,16 @@ class SettingsPage(ctk.CTkFrame):
                       onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
                       button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
 
+        # уведомлять о завершении длительных операций
+        _fr, left, right = self._row(opt, tr("Уведомлять о завершении", "Notify when done"),
+                                     tr("Звук и системное уведомление, когда прошивка или загрузка завершилась.",
+                                        "Sound and a system notification when flashing or a download finishes."),
+                                     icon="check")
+        self.notify_var = ctk.BooleanVar(value=bool(self.cfg.get("notify_done", True)))
+        ctk.CTkSwitch(right, text="", variable=self.notify_var, command=self.toggle_notify_done,
+                      onvalue=True, offvalue=False, width=44, progress_color=ACCENT,
+                      button_color=CARD, button_hover_color=CARD, fg_color=BORDER).pack()
+
         # уменьшить движение (отключить анимации для слабых ПК)
         _fr, left, right = self._row(opt, tr("Уменьшить движение", "Reduce motion"),
                                      tr("Отключить плавные переходы и анимации — для слабых ПК.",
@@ -4046,6 +4143,10 @@ class SettingsPage(ctk.CTkFrame):
         self.cfg["auto_update"] = bool(self.auto_var.get())
         save_config(self.cfg)
 
+    def toggle_notify_done(self) -> None:
+        self.cfg["notify_done"] = bool(self.notify_var.get())
+        save_config(self.cfg)
+
     def toggle_reduce_motion(self) -> None:
         on = bool(self.motion_var.get())
         self.cfg["reduce_motion"] = on
@@ -4094,7 +4195,32 @@ class App(ctk.CTk):
         self._reduce_motion = bool(self.cfg.get("reduce_motion", False))
         set_reduce_motion(self._reduce_motion)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self._focused = True
+        self.bind("<FocusIn>", self._on_focus_in, add="+")
+        self.bind("<FocusOut>", self._on_focus_out, add="+")
         self.build_ui()
+
+    def _on_focus_in(self, _e=None) -> None:
+        if _e is None or _e.widget is self:
+            self._focused = True
+
+    def _on_focus_out(self, _e=None) -> None:
+        if _e is None or _e.widget is self:
+            self._focused = False
+
+    def notify_done(self, title: str, body: str) -> None:
+        """Сообщить о завершении длительной операции: если окно не активно —
+        системное уведомление со звуком; если активно — только короткий звук."""
+        if not self.cfg.get("notify_done", True):
+            return
+        try:
+            from iflasher import notify as _notify
+            if self._focused:
+                _notify.beep()
+            else:
+                _notify.notify(title, body)
+        except Exception:
+            pass
 
     def build_ui(self) -> None:
         self.grid_columnconfigure(0, weight=1)
