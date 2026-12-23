@@ -401,14 +401,18 @@ class JellyfishVisual(ctk.CTkCanvas):
         e = self._energy
         ph = self._phase
         col = _resolve(self.color)
-        # лёгкое вертикальное «покачивание» всем телом
-        bob = math.sin(ph * 0.5) * S * 0.03
         pulse = math.sin(ph)                      # -1..1, фаза «реактивного» толчка
-        base_w = S * 0.58
+        # горизонтальный дрейф — чуть сильнее при высокой энергии
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e)
+        cx = cx + drift
+        # реактивный ход: на сжатии купола (pulse -> +1) тело подаётся вверх,
+        # на расправлении — опускается; плюс лёгкое медленное покачивание
+        swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        base_w = S * 0.56
         base_h = S * 0.40
-        w = base_w * (1 + 0.10 * pulse)           # толчок: уже+выше -> шире+ниже
-        h = base_h * (1 - 0.10 * pulse)
-        dome_top = S * 0.16 + bob
+        w = base_w * (1 + 0.11 * pulse)           # толчок: уже+выше -> шире+ниже
+        h = base_h * (1 - 0.11 * pulse)
+        dome_top = S * 0.17 + swim
         bell_bottom = dome_top + h
         # купол (верхняя половина эллипса)
         self.create_arc(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h,
@@ -419,41 +423,43 @@ class JellyfishVisual(ctk.CTkCanvas):
         gcx, gcy = cx - w * 0.16, dome_top + h * 0.42
         self.create_oval(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2,
                          fill=gloss, outline=gloss)
-        # оборка-кромка купола (3 фестона)
-        frill_r = w / 6
-        for k in range(3):
+        # оборка-кромка купола (4 фестона)
+        frill_r = w / 8
+        for k in range(4):
             fx = cx - w / 2 + frill_r * (2 * k + 1)
             self.create_arc(fx - frill_r, bell_bottom - frill_r,
                             fx + frill_r, bell_bottom + frill_r,
                             start=180, extent=180, style="chord", fill=col, outline=col)
-        # щупальца — волнистые линии, отстают от купола по фазе
-        n = 5
-        length = S * 0.34
-        amp = S * (0.035 + 0.075 * e)
-        lw = max(2, int(S * 0.045))
+        # щупальца тянутся за телом (lean против дрейфа — как в воде)
+        lean = -drift * 0.7
+        amp = S * (0.03 + 0.08 * e)
+        lw = max(2, int(S * 0.042))
+        # длинные волнистые щупальца
+        n = 7
         for i in range(n):
-            bx = cx - w * 0.30 + i * (w * 0.60 / (n - 1))
-            lag = i * 0.7
+            bx = cx - w * 0.34 + i * (w * 0.68 / (n - 1))
+            lag = i * 0.6
+            length = S * (0.30 + 0.08 * math.sin(i * 1.7))   # разная длина
             pts = []
-            seg = 7
+            seg = 8
             for j in range(seg + 1):
                 t = j / seg
                 yy = bell_bottom - frill_r * 0.3 + t * length
-                xx = bx + math.sin(ph * 1.1 + lag + t * 3.0) * amp * t
+                wave = (math.sin(ph * 1.1 + lag + t * 3.0) * 0.7
+                        + math.sin(ph * 0.6 + lag * 1.3 + t * 1.7) * 0.3)
+                xx = bx + wave * amp * t + lean * t
                 pts.extend((xx, yy))
-            self.create_line(*pts, smooth=True, width=lw, fill=col,
-                             capstyle="round")
-        # пара коротких «рук» по центру
+            self.create_line(*pts, smooth=True, width=lw, fill=col, capstyle="round")
+        # пара коротких «оральных рук» по центру — чуть толще и живее
         for i in range(2):
-            bx = cx + (i - 0.5) * w * 0.16
+            bx = cx + (i - 0.5) * w * 0.18
             pts = []
-            for j in range(5):
-                t = j / 4
-                yy = bell_bottom + t * length * 1.15
-                xx = bx + math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.3 * t
+            for j in range(6):
+                t = j / 5
+                yy = bell_bottom + t * S * 0.40
+                xx = bx + math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.4 * t + lean * t
                 pts.extend((xx, yy))
-            self.create_line(*pts, smooth=True, width=max(2, lw - 1), fill=col,
-                             capstyle="round")
+            self.create_line(*pts, smooth=True, width=max(2, lw), fill=col, capstyle="round")
 
 
 def fmt_eta(sec: float) -> str:
@@ -2425,6 +2431,7 @@ class FirmwarePage(ctk.CTkFrame):
     def _show_bytes(self, what: str, done: int, total: int) -> None:
         if total:
             self.prog_bar.set(done / total)
+            self.prog_jelly.bump(0.06)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
             self.prog_sub.configure(text=f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}")
 
@@ -3023,19 +3030,25 @@ class DownloadCenter(ctk.CTkToplevel):
         self.dl_btn.grid(row=0, column=1, padx=(8, 0))
 
         self.prog = Card(self)
-        self.prog.grid_columnconfigure(0, weight=1)
+        self.prog.grid_columnconfigure(1, weight=1)
+        dlbox = ctk.CTkFrame(self.prog, width=50, height=50, corner_radius=13, fg_color=ACCENT_SOFT)
+        dlbox.grid(row=0, column=0, rowspan=4, padx=(14, 2), pady=12)
+        dlbox.grid_propagate(False)
+        # медуза-маскот: плавает во время загрузки, ускоряется на прогрессе
+        self.dl_jelly = JellyfishVisual(dlbox, size=44, color=ACCENT, bg=ACCENT_SOFT)
+        self.dl_jelly.place(relx=0.5, rely=0.5, anchor="center")
         self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(13, True), text_color=TEXT, anchor="w")
-        self.prog_title.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 0))
+        self.prog_title.grid(row=0, column=1, sticky="sw", padx=(2, 16), pady=(12, 0))
         self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(18, True), text_color=ACCENT)
-        self.prog_pct.grid(row=0, column=1, rowspan=2, padx=16)
+        self.prog_pct.grid(row=0, column=2, rowspan=2, padx=16)
         self.prog_sub = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.prog_sub.grid(row=1, column=0, sticky="w", padx=16)
+        self.prog_sub.grid(row=1, column=1, sticky="nw", padx=(2, 16))
         self.prog_bar = ctk.CTkProgressBar(self.prog, height=8, corner_radius=4, progress_color=ACCENT)
-        self.prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
+        self.prog_bar.grid(row=2, column=1, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
         self.overall = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.overall.grid(row=3, column=0, sticky="w", padx=16)
+        self.overall.grid(row=3, column=1, sticky="w", padx=16)
         self.cancel_btn = link_button(self.prog, tr("Отмена", "Cancel"), self.request_cancel)
-        self.cancel_btn.grid(row=3, column=1, sticky="e", padx=16, pady=(0, 10))
+        self.cancel_btn.grid(row=3, column=2, sticky="e", padx=16, pady=(0, 10))
 
         self._set_folder_label()
         self.update_summary()
@@ -3271,7 +3284,9 @@ class DownloadCenter(ctk.CTkToplevel):
         if busy:
             self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
             reveal(self.prog, 0, 16)
+            self.dl_jelly.start()
         else:
+            self.dl_jelly.stop()
             self.prog.grid_remove()
 
     def download_selected(self) -> None:
@@ -3304,6 +3319,7 @@ class DownloadCenter(ctk.CTkToplevel):
             def cb(done, total):
                 if total:
                     ui(self.prog_bar.set, done / total)
+                    ui(self.dl_jelly.bump, 0.06)
                     ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
                     ui(self.prog_sub.configure,
                        {"text": f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"})
@@ -3318,6 +3334,7 @@ class DownloadCenter(ctk.CTkToplevel):
                     f"iOS {fw.version} · {model_name(fw.identifier)}",
                     f"iOS {fw.version} · {model_name(fw.identifier)}")})
                 ui(self.overall.configure, {"text": tr(f"Файл {idx} из {n}", f"File {idx} of {n}")})
+                ui(self.dl_jelly.bump, 0.5)
                 ui(self.prog_bar.set, 0)
                 dest = dest_dir / fw.file_name
                 if dest.exists():
@@ -3949,8 +3966,16 @@ class MultiPage(ctk.CTkFrame):
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(bar, text=tr("Несколько телефонов сразу", "Several phones at once"), font=font(15, True),
-                     text_color=TEXT).grid(row=0, column=0, sticky="w")
+        titlebox = ctk.CTkFrame(bar, fg_color="transparent")
+        titlebox.grid(row=0, column=0, sticky="w")
+        mjbox = ctk.CTkFrame(titlebox, width=34, height=34, corner_radius=9, fg_color=ACCENT_SOFT)
+        mjbox.grid(row=0, column=0, padx=(0, 8))
+        mjbox.grid_propagate(False)
+        # медуза-маскот: плавает, пока идёт прошивка/докачка нескольких телефонов
+        self.multi_jelly = JellyfishVisual(mjbox, size=30, color=ACCENT, bg=ACCENT_SOFT)
+        self.multi_jelly.place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(titlebox, text=tr("Несколько телефонов сразу", "Several phones at once"), font=font(15, True),
+                     text_color=TEXT).grid(row=0, column=1, sticky="w")
         self.toggle_btn = link_button(bar, tr("Снять все", "Unselect all"), self.toggle_all)
         self.toggle_btn.grid(row=0, column=1, padx=(8, 4))
         ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11), text_color=MUTED).grid(
@@ -4310,8 +4335,10 @@ class MultiPage(ctk.CTkFrame):
         for r in self.rows.values():
             r.set_enabled(not busy)
         if busy:
+            self.multi_jelly.start()
             self.cancel_btn.grid()
         else:
+            self.multi_jelly.stop()
             self.dl_mode = False
             self.cancel_btn.grid_remove()
             self.update_info()
@@ -4390,6 +4417,11 @@ class MultiPage(ctk.CTkFrame):
         row = self.rows.get(ecid)
         if row:
             row.on(kind, data)
+        # медуза оживляется от активности телефонов
+        if kind == "progress":
+            self.multi_jelly.bump(0.05)
+        elif kind in ("step", "done"):
+            self.multi_jelly.bump(0.5)
         if kind in ("done", "error", "skip"):
             pl = getattr(self, "_batch_plans", {}).pop(ecid, None)
             if pl:
