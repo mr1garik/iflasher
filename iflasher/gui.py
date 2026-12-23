@@ -28,7 +28,7 @@ from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
 from iflasher.i18n import get_lang, set_lang, tr
-from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library
+from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library, version_tuple
 from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
@@ -135,12 +135,29 @@ def ease_out(t: float) -> float:
     return 1 - (1 - t) ** 3
 
 
+# Глобальный тумблер «уменьшить движение»: когда включён, все твины
+# мгновенно прыгают к финалу (App держит его в актуальном состоянии).
+REDUCE_MOTION = False
+
+
+def set_reduce_motion(on: bool) -> None:
+    global REDUCE_MOTION
+    REDUCE_MOTION = bool(on)
+
+
 def tween(widget, ms: int, apply, *, done=None, ease=ease_out) -> None:
     """Прокручивает значение 0→1 за ms миллисекунд, вызывая apply(p) на каждом кадре.
 
     Прерываемо: достаточно перестать планировать новый кадр (виджет исчез — стоп).
     ~60 кадров/с, щадяще для слабых ПК.
     """
+    if REDUCE_MOTION:
+        try:
+            apply(1.0)
+        finally:
+            if done:
+                done()
+        return
     start = time.perf_counter()
 
     def frame():
@@ -206,6 +223,43 @@ def ease_pct(label, cur: float, target: float, ms: int = 240) -> None:
         label.configure(text=f"{round(cur + (target - cur) * p)}%")
 
     tween(label, ms, apply)
+
+
+def tint(widget, bg_from, bg_to, bd_from, bd_to, ms: int = 130) -> None:
+    """Плавно перекрашивает фон и рамку карточки (для hover/нажатия). Прерываемо."""
+    token = object()
+    widget._tint_tok = token
+
+    def apply(p):
+        if getattr(widget, "_tint_tok", None) is not token:
+            return
+        try:
+            widget.configure(fg_color=_mix(bg_from, bg_to, p), border_color=_mix(bd_from, bd_to, p))
+        except tk.TclError:
+            return
+
+    tween(widget, ms, apply, ease=lambda t: t)
+
+
+def press_pulse(widget, settle_bg, border=None) -> None:
+    """Короткий отклик на нажатие: вспышка насыщенности и возврат к settle_bg."""
+    bd = border or ACCENT
+    tint(widget, _mix(settle_bg, ACCENT, 0.22), settle_bg, bd, bd, ms=200)
+
+
+_NUM_RE = re.compile(r"^(\d+(?:\.\d+)?)(.*)$")
+
+
+def _split_num(v: str):
+    """Разбить «82%», «128 ГБ», «17.6» на (число, суффикс, знаков_после_точки) или None."""
+    if not isinstance(v, str):
+        return None
+    m = _NUM_RE.match(v.strip())
+    if not m:
+        return None
+    numtxt, suf = m.group(1), m.group(2)
+    dec = len(numtxt.split(".")[1]) if "." in numtxt else 0
+    return float(numtxt), suf, dec
 
 
 class Spinner(ctk.CTkCanvas):
@@ -669,10 +723,48 @@ class StatTile(ctk.CTkFrame):
         self.lbl.grid(row=0, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(13, 0))
         self.val = ctk.CTkLabel(self, text=value, font=font(19, True), text_color=TEXT, anchor="w")
         self.val.grid(row=1, column=tcol, sticky="w", padx=(0 if icon else 14, 14), pady=(3, 13))
+        self._raw = value
+        for w in (self, self.lbl, self.val):
+            w.bind("<Enter>", lambda _e: self._hover(True))
+            w.bind("<Leave>", lambda _e: self._hover(False))
 
-    def set(self, label: str, value: str, kind: Optional[str] = None) -> None:
+    def _hover(self, on: bool) -> None:
+        hl = _mix(BORDER, ACCENT, 0.55)
+        tint(self, CARD, CARD, BORDER, hl) if on else tint(self, CARD, CARD, hl, BORDER)
+
+    def _settle(self, value: str, color: str) -> None:
+        try:
+            self.val.configure(text=value, text_color=color)
+        except tk.TclError:
+            pass
+
+    def set(self, label: str, value: str, kind: Optional[str] = None, animate: bool = True) -> None:
         self.lbl.configure(text=label)
-        self.val.configure(text=value, text_color=BADGE.get(kind, BADGE["info"])[1] if kind else TEXT)
+        color = BADGE.get(kind, BADGE["info"])[1] if kind else TEXT
+        old, self._raw = self._raw, value
+        if old == value:
+            self.val.configure(text_color=color)
+            return
+        s1 = _split_num(value)
+        # анимируем «отсчёт» только для чистых чисел без цифр в суффиксе (проценты, ГБ, iOS X.Y)
+        if animate and s1 is not None and not any(c.isdigit() for c in s1[1]):
+            num, suf, dec = s1
+            s0 = _split_num(old)
+            start = s0[0] if (s0 and s0[1] == suf) else 0.0
+            token = object()
+            self.val._num_tok = token
+
+            def apply(p):
+                if getattr(self.val, "_num_tok", None) is not token:
+                    return
+                try:
+                    self.val.configure(text=f"{start + (num - start) * p:.{dec}f}{suf}", text_color=color)
+                except tk.TclError:
+                    return
+
+            tween(self.val, 460, apply, done=lambda: self._settle(value, color))
+        else:
+            self.val.configure(text=value, text_color=color)
 
 
 class InfoDialog(ctk.CTkToplevel):
@@ -720,10 +812,14 @@ class ProjectCard(ctk.CTkFrame):
                 pass
 
     def _hover(self, on: bool) -> None:
-        self.configure(fg_color=ACCENT_SOFT if on else CARD, border_color=ACCENT if on else BORDER)
+        if on:
+            tint(self, CARD, ACCENT_SOFT, BORDER, ACCENT)
+        else:
+            tint(self, ACCENT_SOFT, CARD, ACCENT, BORDER)
         self.arrow.configure(text_color=ACCENT if on else MUTED)
 
     def open(self) -> None:
+        press_pulse(self, ACCENT_SOFT)
         try:
             webbrowser.open(self.url)
         except Exception:  # noqa: BLE001
@@ -757,10 +853,14 @@ class ActionTile(ctk.CTkFrame):
                 pass
 
     def _hover(self, on: bool) -> None:
-        self.configure(fg_color=ACCENT_SOFT if on else CARD, border_color=ACCENT if on else BORDER)
+        if on:
+            tint(self, CARD, ACCENT_SOFT, BORDER, ACCENT)
+        else:
+            tint(self, ACCENT_SOFT, CARD, ACCENT, BORDER)
         self.arrow.configure(text_color=ACCENT if on else MUTED)
 
     def _go(self) -> None:
+        press_pulse(self, ACCENT_SOFT)
         try:
             self.command()
         except Exception:  # noqa: BLE001
@@ -1177,10 +1277,33 @@ class DevicePage(ctk.CTkFrame):
         self.tile_mode = StatTile(self.tiles, tr("Режим", "Mode"), icon="check")
         self.tile_mode.grid(row=0, column=3, sticky="ew", padx=(6, 0))
 
+        # карточка «Доступно обновление iOS» (скрыта, если версия уже свежая)
+        self.upd = ctk.CTkFrame(right, fg_color=ACCENT_SOFT, corner_radius=12,
+                                border_width=1, border_color=ACCENT)
+        self.upd.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        self.upd.grid_columnconfigure(1, weight=1)
+        self._upd_iconbox = ctk.CTkFrame(self.upd, width=38, height=38, corner_radius=11, fg_color=CARD)
+        self._upd_iconbox.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=14)
+        self._upd_iconbox.grid_propagate(False)
+        Icon(self._upd_iconbox, "download", 20, "accent", bg=CARD).place(relx=0.5, rely=0.5, anchor="center")
+        self.upd_title = ctk.CTkLabel(self.upd, text="", font=font(15, True), text_color=TEXT, anchor="w")
+        self.upd_title.grid(row=0, column=1, sticky="sw", pady=(14, 0))
+        self.upd_body = ctk.CTkLabel(self.upd, text="", font=font(12), text_color=MUTED,
+                                     anchor="w", justify="left", wraplength=430)
+        self.upd_body.grid(row=1, column=1, sticky="nw", pady=(2, 12))
+        ufoot = ctk.CTkFrame(self.upd, fg_color="transparent")
+        ufoot.grid(row=2, column=1, sticky="w", pady=(0, 14))
+        self.upd_btn = primary_button(ufoot, tr("Обновить iOS", "Update iOS"),
+                                      lambda: app.fw_page.start_update(), width=200)
+        self.upd_btn.pack(side="left")
+        link_button(ufoot, tr("Подробнее", "Details"), lambda: app.show_page("fw")).pack(
+            side="left", padx=(10, 0))
+        self.upd.grid_remove()
+
         # уведомление о режиме Recovery/DFU (скрыто в обычном режиме)
         self.mode_notice = ctk.CTkFrame(right, fg_color=BADGE["warn"][0], corner_radius=12,
                                         border_width=1, border_color=BORDER)
-        self.mode_notice.grid(row=1, column=0, sticky="ew", pady=(0, 12))
+        self.mode_notice.grid(row=2, column=0, sticky="ew", pady=(0, 12))
         self.mode_notice.grid_columnconfigure(1, weight=1)
         self._mode_icon = Icon(self.mode_notice, "lock", 22, "accent", bg=BADGE["warn"][0])
         self._mode_icon.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=14)
@@ -1198,13 +1321,13 @@ class DevicePage(ctk.CTkFrame):
         self.mode_notice.grid_remove()
 
         self.info = KVTable(right, tr("Информация об устройстве", "Device information"))
-        self.info.grid(row=2, column=0, sticky="new")
+        self.info.grid(row=3, column=0, sticky="new")
         self.hint = ctk.CTkLabel(right, text="", font=font(12), text_color=MUTED, anchor="w",
                                  wraplength=560, justify="left")
-        self.hint.grid(row=3, column=0, sticky="nw", pady=10)
+        self.hint.grid(row=4, column=0, sticky="nw", pady=10)
         # экран-приветствие виден, пока телефон не подключён
         self.welcome = self._build_welcome(right)
-        self.welcome.grid(row=0, column=0, rowspan=4, sticky="nsew")
+        self.welcome.grid(row=0, column=0, rowspan=5, sticky="nsew")
 
     def _build_welcome(self, master) -> ctk.CTkFrame:
         w = ctk.CTkFrame(master, fg_color="transparent")
@@ -1311,6 +1434,46 @@ class DevicePage(ctk.CTkFrame):
                                     self.mode_exit_btn.configure(state="normal")),
                         lambda _e: self.mode_exit_btn.configure(state="normal"))
 
+    def _update_upgrade_card(self, d: DeviceState) -> None:
+        """Показать «Доступно обновление iOS», если есть более свежая подписанная версия."""
+        rfw = latest_signed(self.app.remote) if self.app.remote else None
+        cur = d.ios_version or ""
+        show = bool(d.mode == "Normal" and rfw is not None and cur
+                    and version_tuple(rfw.version) > version_tuple(cur))
+        if not show:
+            self.upd.grid_remove()
+            self._upd_ready = False
+            return
+        self.upd_title.configure(text=tr("Доступно обновление iOS", "iOS update available"))
+        self.upd_body.configure(text=tr(
+            f"Сейчас iOS {cur} — доступна iOS {rfw.version}. Обновление сохранит ваши данные.",
+            f"Current iOS {cur} — iOS {rfw.version} is available. The update keeps your data."))
+        self.upd_btn.configure(text=tr(f"Обновить до iOS {rfw.version}", f"Update to iOS {rfw.version}"))
+        first = not getattr(self, "_upd_ready", False)
+        self.upd.grid()
+        self._upd_ready = True
+        if first:
+            reveal(self.upd, top=0, bottom=12, drop=14)
+            self._pulse_upd_icon()
+
+    def _pulse_upd_icon(self) -> None:
+        """Мягкий «вдох» значка обновления — привлекает внимание без навязчивости."""
+        box = self._upd_iconbox
+        hot = _mix(CARD, ACCENT, 0.28)
+
+        def pulse(n: int) -> None:
+            try:
+                if n <= 0 or not box.winfo_exists():
+                    box.configure(fg_color=CARD)
+                    return
+            except tk.TclError:
+                return
+            tween(box, 380, lambda p: box.configure(fg_color=_mix(CARD, hot, p)),
+                  done=lambda: tween(box, 380, lambda p: box.configure(fg_color=_mix(hot, CARD, p)),
+                                     done=lambda: box.after(140, lambda: pulse(n - 1))))
+
+        pulse(2)
+
     def update_device(self, d: Optional[DeviceState]) -> None:
         for w in self.badges.winfo_children():
             w.destroy()
@@ -1324,6 +1487,8 @@ class DevicePage(ctk.CTkFrame):
             self.hint.grid_remove()
             self.tiles.grid_remove()
             self.mode_notice.grid_remove()
+            self.upd.grid_remove()
+            self._upd_ready = False
             self.welcome.grid()
             return
         self.welcome.grid_remove()
@@ -1331,6 +1496,7 @@ class DevicePage(ctk.CTkFrame):
         self.info.grid()
         self.hint.grid()
         self._update_mode_notice(d)
+        self._update_upgrade_card(d)
         # плитки-показатели
         self.tile_ios.set("iOS", d.ios_version or "—")
         self.tile_disk.set(tr("Память", "Storage"),
@@ -1508,7 +1674,7 @@ class FirmwarePage(ctk.CTkFrame):
         # прогресс
         self.prog = Card(self)
         self.prog.grid_columnconfigure(1, weight=1)
-        pbox = ctk.CTkFrame(self.prog, width=48, height=48, corner_radius=13, fg_color=ACCENT_SOFT)
+        pbox = self._pbox = ctk.CTkFrame(self.prog, width=48, height=48, corner_radius=13, fg_color=ACCENT_SOFT)
         pbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=(16, 0))
         pbox.grid_propagate(False)
         self.prog_spin = Spinner(pbox, size=26, color=ACCENT, bg=ACCENT_SOFT)
@@ -1585,6 +1751,7 @@ class FirmwarePage(ctk.CTkFrame):
             self._flash_t0 = time.perf_counter()
             self._eta = None
             self._pct_shown = 0.0
+            self._last_step = None
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
             self.prog_pct.configure(text="")
@@ -1785,6 +1952,37 @@ class FirmwarePage(ctk.CTkFrame):
             Badge(self.hero_badges, tr("не подписана", "not signed"), "bad").pack(side="left", padx=2)
 
     # --- скачивание ---
+    def start_update(self) -> None:
+        """Обновление iOS одной кнопкой (с карточки устройства): если новейшая
+        подписанная версия уже скачана — сразу прошить без стирания; иначе скачать."""
+        self.app.show_page("fw")
+        if self.busy:
+            return
+        d = self.app.device
+        if not d or not d.product_type:
+            messagebox.showinfo(tr("Обновление", "Update"), tr("Сначала подключите iPhone.",
+                                                               "Connect an iPhone first."))
+            return
+        rfw = latest_signed(self.app.remote) if self.app.remote else None
+        if rfw is None:
+            messagebox.showinfo(tr("Обновление", "Update"),
+                                tr("Нет данных о прошивках. Проверьте интернет и нажмите «Обновить».",
+                                   "No firmware data. Check your internet and press \u00abRefresh\u00bb."))
+            return
+        local = next((i for i in self.library if i.build == rfw.build and i.fits(d.product_type)), None)
+        if local is not None:
+            # уже скачана — выбрать в таблице и прошить с сохранением данных
+            for r in self.rows:
+                if getattr(r, "fw", None) is local:
+                    self.select_row(r, local)
+                    break
+            else:
+                self.selected = local
+            self.flash(Mode.UPDATE)
+        else:
+            # ещё не скачана — запустить загрузку новейшей; прошивку пользователь подтвердит после
+            self.download_latest()
+
     def download_latest(self) -> None:
         if self.busy:
             return
@@ -1913,6 +2111,12 @@ class FirmwarePage(ctk.CTkFrame):
         target = ev.overall * 100
         ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
         self._pct_shown = target
+        # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
+        if ev.step_name != getattr(self, "_last_step", None):
+            self._last_step = ev.step_name
+            box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
+            tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
+                  done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
         sub = f"{ev.step_name} — {ev.step_fraction * 100:.0f}%"
         eta = self._eta_text(ev.overall)
         if eta:
@@ -3816,6 +4020,7 @@ class SettingsPage(ctk.CTkFrame):
         on = bool(self.motion_var.get())
         self.cfg["reduce_motion"] = on
         self.app._reduce_motion = on
+        set_reduce_motion(on)
         save_config(self.cfg)
 
     def on_show(self) -> None:
@@ -3857,6 +4062,7 @@ class App(ctk.CTk):
         self.signed: Optional[set[str]] = None
         self.remote: list = []
         self._reduce_motion = bool(self.cfg.get("reduce_motion", False))
+        set_reduce_motion(self._reduce_motion)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.build_ui()
 
