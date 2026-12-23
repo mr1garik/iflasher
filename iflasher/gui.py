@@ -327,6 +327,135 @@ class Spinner(ctk.CTkCanvas):
         self.after(28, self._spin)
 
 
+class JellyfishVisual(ctk.CTkCanvas):
+    """Медуза-маскот: пульсирующий купол + волнистые щупальца.
+
+    Ритм «плавания» зависит от «энергии» (0..1): чем выше — тем быстрее и
+    размашистее. Энергия затухает к спокойному базовому уровню, а bump() её
+    подкидывает — поэтому на активных событиях прошивки медуза ускоряется, а
+    на паузах затихает. Уважает режим «Уменьшить движение» (рисуется статично).
+    """
+
+    def __init__(self, master, size: int = 48, color=ACCENT, bg=ACCENT_SOFT) -> None:
+        self._bg = bg
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0)
+        self.size = size
+        self.color = color
+        self._phase = 0.0
+        self._energy = 0.18        # текущая «энергия» (скорость пульса)
+        self._base = 0.18          # спокойный базовый уровень
+        self._run = False
+        self._sync_bg()
+
+    def _sync_bg(self) -> None:
+        try:
+            self.configure(bg=_resolve(self._bg))
+        except tk.TclError:
+            pass
+
+    def set_bg(self, bg) -> None:
+        self._bg = bg
+        self._sync_bg()
+
+    def bump(self, amount: float = 0.4) -> None:
+        """Подкинуть энергии — медуза ускоряется (вызывать на событиях прогресса)."""
+        self._energy = min(1.0, self._energy + amount)
+
+    def set_calm(self, calm: float) -> None:
+        """Базовый ритм покоя: 0 — почти замирает, 1 — бодро плавает."""
+        self._base = max(0.05, min(1.0, calm))
+
+    def start(self) -> None:
+        if self._run:
+            return
+        self._run = True
+        if REDUCE_MOTION:
+            self._draw()          # статичный кадр, без цикла
+            return
+        self._tick()
+
+    def stop(self) -> None:
+        self._run = False
+        self.delete("all")
+
+    def _tick(self) -> None:
+        if not self._run:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        # энергия тянется к базовому уровню (затухание)
+        self._energy += (self._base - self._energy) * 0.04
+        speed = 0.10 + 0.55 * self._energy
+        self._phase += speed
+        self._draw()
+        self.after(33, self._tick)
+
+    def _draw(self) -> None:
+        self._sync_bg()
+        self.delete("all")
+        S = self.size
+        cx = S / 2
+        e = self._energy
+        ph = self._phase
+        col = _resolve(self.color)
+        # лёгкое вертикальное «покачивание» всем телом
+        bob = math.sin(ph * 0.5) * S * 0.03
+        pulse = math.sin(ph)                      # -1..1, фаза «реактивного» толчка
+        base_w = S * 0.58
+        base_h = S * 0.40
+        w = base_w * (1 + 0.10 * pulse)           # толчок: уже+выше -> шире+ниже
+        h = base_h * (1 - 0.10 * pulse)
+        dome_top = S * 0.16 + bob
+        bell_bottom = dome_top + h
+        # купол (верхняя половина эллипса)
+        self.create_arc(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h,
+                        start=0, extent=180, style="chord", fill=col, outline=col)
+        # светлый блик на куполе (сдвинут влево-вверх, как глянец)
+        gloss = "#F7CBB6"
+        gw, gh = w * 0.22, h * 0.5
+        gcx, gcy = cx - w * 0.16, dome_top + h * 0.42
+        self.create_oval(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2,
+                         fill=gloss, outline=gloss)
+        # оборка-кромка купола (3 фестона)
+        frill_r = w / 6
+        for k in range(3):
+            fx = cx - w / 2 + frill_r * (2 * k + 1)
+            self.create_arc(fx - frill_r, bell_bottom - frill_r,
+                            fx + frill_r, bell_bottom + frill_r,
+                            start=180, extent=180, style="chord", fill=col, outline=col)
+        # щупальца — волнистые линии, отстают от купола по фазе
+        n = 5
+        length = S * 0.34
+        amp = S * (0.035 + 0.075 * e)
+        lw = max(2, int(S * 0.045))
+        for i in range(n):
+            bx = cx - w * 0.30 + i * (w * 0.60 / (n - 1))
+            lag = i * 0.7
+            pts = []
+            seg = 7
+            for j in range(seg + 1):
+                t = j / seg
+                yy = bell_bottom - frill_r * 0.3 + t * length
+                xx = bx + math.sin(ph * 1.1 + lag + t * 3.0) * amp * t
+                pts.extend((xx, yy))
+            self.create_line(*pts, smooth=True, width=lw, fill=col,
+                             capstyle="round")
+        # пара коротких «рук» по центру
+        for i in range(2):
+            bx = cx + (i - 0.5) * w * 0.16
+            pts = []
+            for j in range(5):
+                t = j / 4
+                yy = bell_bottom + t * length * 1.15
+                xx = bx + math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.3 * t
+                pts.extend((xx, yy))
+            self.create_line(*pts, smooth=True, width=max(2, lw - 1), fill=col,
+                             capstyle="round")
+
+
 def fmt_eta(sec: float) -> str:
     """Человекочитаемая оценка оставшегося времени: «~2 мин 10 с», «~45 с», «~1 ч 05 мин»."""
     sec = int(max(0, sec))
@@ -1866,11 +1995,12 @@ class FirmwarePage(ctk.CTkFrame):
         # прогресс
         self.prog = Card(self)
         self.prog.grid_columnconfigure(1, weight=1)
-        pbox = self._pbox = ctk.CTkFrame(self.prog, width=48, height=48, corner_radius=13, fg_color=ACCENT_SOFT)
+        pbox = self._pbox = ctk.CTkFrame(self.prog, width=60, height=60, corner_radius=15, fg_color=ACCENT_SOFT)
         pbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=(16, 0))
         pbox.grid_propagate(False)
-        self.prog_spin = Spinner(pbox, size=26, color=ACCENT, bg=ACCENT_SOFT)
-        self.prog_spin.place(relx=0.5, rely=0.5, anchor="center")
+        # медуза-маскот: плавает во время прошивки, ускоряется на событиях прогресса
+        self.prog_jelly = JellyfishVisual(pbox, size=54, color=ACCENT, bg=ACCENT_SOFT)
+        self.prog_jelly.place(relx=0.5, rely=0.5, anchor="center")
         self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(15, True), text_color=TEXT, anchor="w")
         self.prog_title.grid(row=0, column=1, sticky="sw", pady=(16, 0))
         self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(26, True), text_color=ACCENT)
@@ -1953,9 +2083,9 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.configure(state="disabled")
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
-            self.prog_spin.start()
+            self.prog_jelly.start()
         else:
-            self.prog_spin.stop()
+            self.prog_jelly.stop()
             self.prog.grid_remove()
 
     def request_cancel(self) -> None:
@@ -2366,6 +2496,7 @@ class FirmwarePage(ctk.CTkFrame):
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
+        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
         ease_bar(self.prog_bar, ev.overall)
         target = ev.overall * 100
         ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
@@ -2373,6 +2504,7 @@ class FirmwarePage(ctk.CTkFrame):
         # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
         if ev.step_name != getattr(self, "_last_step", None):
             self._last_step = ev.step_name
+            self.prog_jelly.bump(0.6)   # новый этап — рывок поэнергичнее
             box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
             tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
                   done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
