@@ -4841,6 +4841,12 @@ class App(ctk.CTk):
         self._focused = True
         self.bind("<FocusIn>", self._on_focus_in, add="+")
         self.bind("<FocusOut>", self._on_focus_out, add="+")
+        # macOS: чиним прокрутку трекпадом/колёсиком в CTkScrollableFrame.
+        # Биндим ДО build_ui, чтобы наш обработчик в теге "all" шёл первым и
+        # перехватывал событие раньше штатного (у которого мелкая дельта
+        # трекпада округляется в 0 и прокрутка стоит на месте).
+        if sys.platform == "darwin":
+            self.bind_all("<MouseWheel>", self._mac_wheel, add=True)
         self.build_ui()
         self._mac_unified = False
         self.after(120, self._tune_titlebar_mac)  # macOS: слить заголовок с панелью
@@ -4852,6 +4858,35 @@ class App(ctk.CTk):
     def _on_focus_out(self, _e=None) -> None:
         if _e is None or _e.widget is self:
             self._focused = False
+
+    def _mac_wheel(self, event) -> Optional[str]:
+        """macOS: прокрутка колёсиком/трекпадом в CTkScrollableFrame.
+
+        Находим ближайший прокручиваемый фрейм под курсором и крутим его канвас.
+        Если дельта трекпада округлилась в 0 — делаем минимальный шаг, иначе
+        прокрутка стоит на месте. Возвращаем «break», чтобы штатный обработчик
+        не сработал следом (двойной прокрутки не будет)."""
+        if sys.platform != "darwin":
+            return None
+        w = event.widget
+        canvas = None
+        while w is not None:
+            if isinstance(w, ctk.CTkScrollableFrame):
+                canvas = getattr(w, "_parent_canvas", None)
+                break
+            w = getattr(w, "master", None)
+        if canvas is None:
+            return None
+        try:
+            if canvas.yview() == (0.0, 1.0):
+                return None  # прокручивать нечего
+            step = -int(event.delta)
+            if step == 0:
+                step = -1 if event.delta > 0 else 1
+            canvas.yview_scroll(step, "units")
+        except tk.TclError:
+            return None
+        return "break"
 
     def enable_ipsw_drop(self, widget, handler) -> None:
         """Регистрирует виджет как цель перетаскивания файлов (если доступен tkdnd)."""
