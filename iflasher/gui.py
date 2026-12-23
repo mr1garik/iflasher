@@ -1260,8 +1260,10 @@ class DevicePage(ctk.CTkFrame):
         left.configure(width=280)
         left.grid_propagate(False)
 
-        # правая часть: ряд плиток-показателей + плотная таблица
-        right = ctk.CTkFrame(self, fg_color="transparent")
+        # правая часть: ряд плиток-показателей + плотная таблица.
+        # Прокручиваемая — чтобы таблица и карточки (обновление, устранение
+        # проблем, режим) помещались при любом размере окна.
+        right = ctk.CTkScrollableFrame(self, fg_color="transparent")
         right.grid(row=0, column=1, sticky="nsew")
         right.grid_columnconfigure(0, weight=1)
 
@@ -1325,9 +1327,35 @@ class DevicePage(ctk.CTkFrame):
         self.hint = ctk.CTkLabel(right, text="", font=font(12), text_color=MUTED, anchor="w",
                                  wraplength=560, justify="left")
         self.hint.grid(row=4, column=0, sticky="nw", pady=10)
+
+        # карточка «Устранение проблем»: сбои/зависания/не включается чинятся прошивкой
+        self.fix = Card(right)
+        self.fix.grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        self.fix.grid_columnconfigure(1, weight=1)
+        fbox = ctk.CTkFrame(self.fix, width=38, height=38, corner_radius=11, fg_color=ACCENT_SOFT)
+        fbox.grid(row=0, column=0, rowspan=2, padx=(16, 12), pady=(16, 0))
+        fbox.grid_propagate(False)
+        Icon(fbox, "refresh", 20, "accent", bg=ACCENT_SOFT).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(self.fix, text=tr("Телефон глючит, зависает или не включается?",
+                                       "Phone glitching, freezing or won't turn on?"),
+                     font=font(14, True), text_color=TEXT, anchor="w").grid(
+            row=0, column=1, sticky="sw", pady=(16, 0))
+        ctk.CTkLabel(self.fix, text=tr(
+            "Переустановка iOS чинит большинство сбоев: зависания, ошибки, петля загрузки, чёрный экран.",
+            "Reinstalling iOS fixes most issues: freezes, errors, boot loop, black screen."),
+            font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=560).grid(
+            row=1, column=1, sticky="nw", pady=(1, 10))
+        ffoot = ctk.CTkFrame(self.fix, fg_color="transparent")
+        ffoot.grid(row=2, column=1, sticky="w", pady=(0, 16))
+        primary_button(ffoot, tr("Переустановить iOS", "Reinstall iOS"),
+                       lambda: app.fw_page.start_update(), width=210).pack(side="left")
+        link_button(ffoot, tr("Чистая прошивка (сброс)", "Clean flash (erase)"),
+                    lambda: app.show_page("fw")).pack(side="left", padx=(10, 0))
+        self.fix.grid_remove()
+
         # экран-приветствие виден, пока телефон не подключён
         self.welcome = self._build_welcome(right)
-        self.welcome.grid(row=0, column=0, rowspan=5, sticky="nsew")
+        self.welcome.grid(row=0, column=0, rowspan=6, sticky="nsew")
 
     def _build_welcome(self, master) -> ctk.CTkFrame:
         w = ctk.CTkFrame(master, fg_color="transparent")
@@ -1488,6 +1516,7 @@ class DevicePage(ctk.CTkFrame):
             self.tiles.grid_remove()
             self.mode_notice.grid_remove()
             self.upd.grid_remove()
+            self.fix.grid_remove()
             self._upd_ready = False
             self.welcome.grid()
             return
@@ -1495,6 +1524,7 @@ class DevicePage(ctk.CTkFrame):
         self.tiles.grid()
         self.info.grid()
         self.hint.grid()
+        self.fix.grid()
         self._update_mode_notice(d)
         self._update_upgrade_card(d)
         # плитки-показатели
