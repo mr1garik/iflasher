@@ -98,6 +98,10 @@ OTHER_PROJECTS = [
      "Активация и обслуживание iPhone",
      "iPhone activation & servicing",
      "https://github.com/mr1garik/iActivator"),
+    ("iOS Panic Reader",
+     "Чтение и разбор panic-логов iOS",
+     "Read & decode iOS panic logs",
+     "https://github.com/mr1garik/ios-panic-reader"),
 ]
 
 
@@ -106,6 +110,7 @@ BG = ("#F6F4F1", "#1A1613")
 SIDEBAR = ("#EFEAE3", "#221D19")
 CARD = ("#FFFFFF", "#26211D")
 BORDER = ("#ECE6DE", "#352E28")
+SHADOW = ("#E2DACF", "#0F0C0A")            # мягкая тень под карточками (имитация)
 DIVIDER = ("#E4DCD1", "#39322B")           # разделитель на карточке — заметнее BORDER
 TEXT = ("#211C18", "#F3EEE9")
 MUTED = ("#5F574F", "#A69B90")            # вторичный текст, контрастнее для читаемости
@@ -1071,10 +1076,42 @@ class Background:
 
 # ---------- базовые элементы ----------
 
+SHADOWS = True  # мягкие тени под карточками (имитация, можно отключить)
+
+
 class Card(ctk.CTkFrame):
-    def __init__(self, master, **kw) -> None:
-        super().__init__(master, **{"fg_color": CARD, "corner_radius": 14, "border_width": 1,
+    def __init__(self, master, elevate: bool = True, radius: int = 14, **kw) -> None:
+        super().__init__(master, **{"fg_color": CARD, "corner_radius": radius, "border_width": 1,
                                     "border_color": BORDER, **kw})
+        self._shadow = None
+        if elevate and SHADOWS and not getattr(master, "_no_shadow", False):
+            try:
+                self._shadow = ctk.CTkFrame(master, fg_color=SHADOW, corner_radius=radius,
+                                            border_width=0)
+                self._shadow.lower(self)
+                self.bind("<Configure>", self._sync_shadow, add="+")
+                self.bind("<Unmap>", self._hide_shadow, add="+")  # прятать тень вместе с карточкой
+                self.bind("<Map>", self._sync_shadow, add="+")
+            except Exception:  # noqa: BLE001
+                self._shadow = None
+
+    def _sync_shadow(self, _e=None) -> None:
+        s = self._shadow
+        if s is None:
+            return
+        try:
+            s.place(x=self.winfo_x() - 1, y=self.winfo_y() + 4,
+                    width=self.winfo_width() + 2, height=self.winfo_height())
+            s.lower(self)
+        except tk.TclError:
+            pass
+
+    def _hide_shadow(self, _e=None) -> None:
+        if self._shadow is not None:
+            try:
+                self._shadow.place_forget()
+            except tk.TclError:
+                pass
 
 
 class Badge(ctk.CTkLabel):
@@ -4348,7 +4385,7 @@ class MultiRow(Card):
 
     def __init__(self, master, dev: DeviceState, firmwares: list[IpswInfo],
                  on_change: Callable[[], None]) -> None:
-        super().__init__(master, corner_radius=10)
+        super().__init__(master, corner_radius=10, elevate=False)  # в плотном списке тень лишняя
         self.dev = dev
         self.firmwares = firmwares
         self._on_change = on_change
