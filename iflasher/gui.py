@@ -2290,13 +2290,15 @@ class FirmwarePage(ctk.CTkFrame):
         # действия
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        act.grid_columnconfigure(0, weight=1)
+        # обе кнопки равной ширины (50/50)
+        act.grid_columnconfigure(0, weight=1, uniform="act")
+        act.grid_columnconfigure(1, weight=1, uniform="act")
         self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
                                           lambda: self.flash(Mode.UPDATE))
         self.update_btn.grid(row=0, column=0, sticky="ew")
         self.erase_btn = secondary_button(act, tr("Восстановить со сбросом", "Restore with erase"),
-                                          lambda: self.flash(Mode.ERASE), danger=True, width=210)
-        self.erase_btn.grid(row=0, column=1, padx=(8, 0))
+                                          lambda: self.flash(Mode.ERASE), danger=True)
+        self.erase_btn.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         row2 = ctk.CTkFrame(self, fg_color="transparent")
         row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
