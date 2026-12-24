@@ -2274,16 +2274,21 @@ class FirmwarePage(ctk.CTkFrame):
                                    fg_color=CARD, border_color=BORDER)
         self.search.grid(row=0, column=1, sticky="w", padx=(12, 0))
         self.search.bind("<KeyRelease>", self._on_search)
-        self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
-        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=10)
+        # правая группа: «Добавить ▾» + папка (путь · ссылка) + обновить — тесно сгруппированы
+        right = ctk.CTkFrame(bar, fg_color="transparent")
+        right.grid(row=0, column=3, sticky="e")
         add_label = tr("＋ Добавить прошивку  ▾", "＋ Add firmware  ▾")
-        self._add_btn = secondary_button(bar, add_label, self._open_add_menu, width=210)
-        self._add_btn.grid(row=0, column=3, padx=(0, 10))
+        self._add_btn = secondary_button(right, add_label, self._open_add_menu, width=210)
+        self._add_btn.pack(side="left", padx=(0, 18))
         if getattr(app, "_dnd_ok", False):
             Tooltip(self._add_btn, tr("Добавить .ipsw — или просто перетащите файл в окно.",
                                       "Add an .ipsw — or just drag a file into the window."))
-        link_button(bar, tr("Папка", "Folder"), self.choose_folder).grid(row=0, column=4)
-        link_button(bar, tr("Обновить", "Refresh"), self.scan).grid(row=0, column=5)
+        self.folder_lbl = ctk.CTkLabel(right, text="", font=font(11), text_color=MUTED, anchor="e")
+        self.folder_lbl.pack(side="left", padx=(0, 8))
+        self._folder_link = link_button(right, tr("Папка", "Folder"), self.choose_folder)
+        self._folder_link.pack(side="left", padx=(0, 8))
+        self._folder_tip = Tooltip(self._folder_link, "")
+        link_button(right, tr("Обновить", "Refresh"), self.scan).pack(side="left")
         self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # таблица
@@ -2387,9 +2392,15 @@ class FirmwarePage(ctk.CTkFrame):
     # --- служебное ---
     def set_folder_label(self, folder: str) -> None:
         if not folder:
-            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"))
+            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"),
+                                      text_color=BADGE["warn"][1])
+            self._folder_tip.text = tr("Папка с прошивками не выбрана — нажмите, чтобы указать.",
+                                       "No firmware folder selected — click to choose one.")
         else:
-            self.folder_lbl.configure(text=folder if len(folder) <= 42 else "…" + folder[-41:])
+            short = os.path.basename(folder.rstrip("/\\")) or folder
+            self.folder_lbl.configure(text=short if len(short) <= 28 else "…" + short[-27:],
+                                      text_color=MUTED)
+            self._folder_tip.text = folder
 
     def _open_add_menu(self) -> None:
         """Выпадающее меню кнопки «＋ Добавить прошивку ▾»."""
@@ -5112,8 +5123,6 @@ class FlashPage(ctk.CTkFrame):
                                            height=30)
         self.mode.set(self._one)
         self.mode.pack(side="left")
-        self.hint = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED)
-        self.hint.pack(side="left", padx=12)
 
         holder = ctk.CTkFrame(self, fg_color="transparent")
         holder.grid(row=1, column=0, sticky="nsew")
@@ -5139,12 +5148,10 @@ class FlashPage(ctk.CTkFrame):
         self.current = which
         if which == self.MULTI:
             self.mode.set(self._many)
-            self.hint.configure(text=tr("Прошивка нескольких телефонов сразу", "Flash several phones at once"))
             self.app.multi_page.tkraise()
             self.app.multi_page.on_show()
         else:
             self.mode.set(self._one)
-            self.hint.configure(text=tr("Прошивка одного подключённого телефона", "Flash one connected phone"))
             self.app.fw_page.tkraise()
 
     def on_show(self) -> None:
