@@ -162,10 +162,19 @@ def ease_out(t: float) -> float:
 # мгновенно прыгают к финалу (App держит его в актуальном состоянии).
 REDUCE_MOTION = False
 
+# Пауза непрерывных анимаций (медуза), когда окно свёрнуто/неактивно —
+# чтобы не грузить слабые ПК вхолостую.
+ANIM_PAUSED = False
+
 
 def set_reduce_motion(on: bool) -> None:
     global REDUCE_MOTION
     REDUCE_MOTION = bool(on)
+
+
+def set_anim_paused(on: bool) -> None:
+    global ANIM_PAUSED
+    ANIM_PAUSED = bool(on)
 
 
 def tween(widget, ms: int, apply, *, done=None, ease=ease_out) -> None:
@@ -431,6 +440,9 @@ class JellyfishVisual(ctk.CTkCanvas):
             if not self.winfo_exists():
                 return
         except tk.TclError:
+            return
+        if ANIM_PAUSED:            # окно свёрнуто/неактивно — спим, не рисуя
+            self.after(250, self._tick)
             return
         # энергия тянется к базовому уровню (затухание)
         self._energy += (self._base - self._energy) * 0.04
@@ -5285,6 +5297,9 @@ class App(ctk.CTk):
         self._focused = True
         self.bind("<FocusIn>", self._on_focus_in, add="+")
         self.bind("<FocusOut>", self._on_focus_out, add="+")
+        # пауза анимаций, когда окно свёрнуто — не грузим слабый ПК вхолостую
+        self.bind("<Unmap>", self._on_window_state, add="+")
+        self.bind("<Map>", self._on_window_state, add="+")
         # macOS: чиним прокрутку трекпадом/колёсиком в CTkScrollableFrame.
         # Биндим ДО build_ui, чтобы наш обработчик в теге "all" шёл первым и
         # перехватывал событие раньше штатного (у которого мелкая дельта
@@ -5302,6 +5317,14 @@ class App(ctk.CTk):
     def _on_focus_out(self, _e=None) -> None:
         if _e is None or _e.widget is self:
             self._focused = False
+
+    def _on_window_state(self, _e=None) -> None:
+        if _e is not None and _e.widget is not self:
+            return
+        try:
+            set_anim_paused(self.wm_state() in ("iconic", "withdrawn"))
+        except tk.TclError:
+            pass
 
     def _mac_wheel(self, event) -> Optional[str]:
         """macOS: прокрутка колёсиком/трекпадом в CTkScrollableFrame.
