@@ -351,7 +351,9 @@ class JellyfishVisual(ctk.CTkCanvas):
         self._energy = 0.18        # текущая «энергия» (скорость пульса)
         self._base = 0.18          # спокойный базовый уровень
         self._run = False
-        self._mood = "swim"        # swim | ok (успех) | bad (ошибка)
+        self._mood = "swim"        # цель: swim | ok (успех) | bad (ошибка)
+        self._mood_t = 0.0         # 0..1 — насколько «проявлено» настроение (для плавных переходов)
+        self._fade_kind = None     # какое настроение показываем во время перехода (ok/bad)
         self._hop = 0.0            # затухающий «подскок» радости
         self._photo = None         # ссылка на кадр PIL (чтобы не собрал GC)
         self._sync_bg()
@@ -375,26 +377,39 @@ class JellyfishVisual(ctk.CTkCanvas):
         self._base = max(0.05, min(1.0, calm))
 
     def celebrate(self) -> None:
-        """Успех: медуза радостно подскакивает и бодро плавает (зеленеет)."""
+        """Успех: медуза радостно подскакивает и бодро плавает (плавно зеленеет)."""
         self._mood = "ok"
+        self._fade_kind = "ok"
         self._energy = 1.0
         self._base = 0.5
         self._hop = 1.0
         if not self._run:
             self.start()
+        elif REDUCE_MOTION:          # без анимации — проявить сразу
+            self._mood_t = 1.0
+            self._draw()
 
     def droop(self) -> None:
-        """Ошибка: медуза поникает — щупальца обвисают, ритм затихает."""
+        """Ошибка: медуза плавно поникает — щупальца обвисают, ритм затихает."""
         self._mood = "bad"
+        self._fade_kind = "bad"
         self._energy = 0.0
         self._base = 0.06
         self._hop = 0.0
         if not self._run:
             self.start()
+        elif REDUCE_MOTION:
+            self._mood_t = 1.0
+            self._draw()
 
     def reset_mood(self) -> None:
+        # возврат к обычному виду — цвет/форма плавно «стекают» обратно (_fade_kind
+        # сохраняем до конца перехода, его снимет _tick)
         self._mood = "swim"
         self._hop = 0.0
+        if REDUCE_MOTION:
+            self._mood_t = 0.0
+            self._fade_kind = None
 
     def start(self) -> None:
         if self._run:
@@ -420,10 +435,16 @@ class JellyfishVisual(ctk.CTkCanvas):
         # энергия тянется к базовому уровню (затухание)
         self._energy += (self._base - self._energy) * 0.04
         self._hop *= 0.90          # «подскок» радости плавно гаснет
-        if self._mood == "bad":
-            speed = 0.05 + 0.08 * self._energy     # поникла — медленно
-        else:
-            speed = 0.10 + 0.55 * self._energy
+        # плавный переход в настроение и обратно
+        target_t = 0.0 if self._mood == "swim" else 1.0
+        self._mood_t += (target_t - self._mood_t) * 0.12
+        if self._mood == "swim" and self._mood_t < 0.02:
+            self._mood_t = 0.0
+            self._fade_kind = None
+        bad_t = self._mood_t if self._fade_kind == "bad" else 0.0
+        speed_fast = 0.10 + 0.55 * self._energy
+        speed_slow = 0.05 + 0.08 * self._energy
+        speed = speed_fast * (1 - bad_t) + speed_slow * bad_t
         self._phase += speed
         self._draw()
         self.after(40 if _HAVE_JELLY_PIL else 33, self._tick)
@@ -437,14 +458,24 @@ class JellyfishVisual(ctk.CTkCanvas):
                 pass
         self._draw_vector()
 
-    # --- параметры «настроения» (общие для вектора и PIL) ---
-    def _mood_palette(self):
-        mood = self._mood
-        if mood == "ok":                          # успех — зеленеет
-            return mood, _resolve(("#2CA866", "#52C98A")), "#8ED4AC", "#E4F5EC"
-        if mood == "bad":                          # ошибка — тускнеет
-            return mood, _resolve(("#C06B55", "#D08A76")), "#D2A594", "#EFD8CD"
-        return mood, _resolve(self.color), "#F0A98C", "#FDE7DA"
+    # --- параметры «настроения» с плавным переходом (общие для вектора и PIL) ---
+    def _mood_params(self):
+        mt = self._mood_t
+        kind = self._fade_kind
+        swim = _resolve(self.color)
+        soft0, bright0 = "#F0A98C", "#FDE7DA"
+        if kind == "ok":                          # успех — плавно зеленеет
+            col = _mix(swim, _resolve(("#2CA866", "#52C98A")), mt)
+            soft = _mix(soft0, "#8ED4AC", mt)
+            bright = _mix(bright0, "#E4F5EC", mt)
+        elif kind == "bad":                        # ошибка — плавно тускнеет
+            col = _mix(swim, _resolve(("#C06B55", "#D08A76")), mt)
+            soft = _mix(soft0, "#D2A594", mt)
+            bright = _mix(bright0, "#EFD8CD", mt)
+        else:
+            col, soft, bright = swim, soft0, bright0
+        bad_t = mt if kind == "bad" else 0.0
+        return col, soft, bright, bad_t
 
     def _draw_vector(self) -> None:
         self._sync_bg()
@@ -453,32 +484,17 @@ class JellyfishVisual(ctk.CTkCanvas):
         cx = S / 2
         e = self._energy
         ph = self._phase
-        mood = self._mood
-        if mood == "ok":                          # успех — зеленеет
-            col = _resolve(("#2CA866", "#52C98A"))
-            gloss_soft, gloss_bright = "#8ED4AC", "#E4F5EC"
-        elif mood == "bad":                        # ошибка — тускнеет
-            col = _resolve(("#C06B55", "#D08A76"))
-            gloss_soft, gloss_bright = "#D2A594", "#EFD8CD"
-        else:
-            col = _resolve(self.color)
-            gloss_soft, gloss_bright = "#F0A98C", "#FDE7DA"
-        pulse = math.sin(ph)                      # -1..1, фаза «реактивного» толчка
-        if mood == "bad":
-            pulse *= 0.30                          # еле «дышит»
+        col, gloss_soft, gloss_bright, bad_t = self._mood_params()
+        pulse = math.sin(ph) * (1 - 0.70 * bad_t)      # при ошибке еле «дышит»
         # горизонтальный дрейф — чуть сильнее при высокой энергии
-        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e)
-        if mood == "bad":
-            drift *= 0.30
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e) * (1 - 0.70 * bad_t)
         cx = cx + drift
-        # реактивный ход: на сжатии купола (pulse -> +1) тело подаётся вверх,
-        # на расправлении — опускается; плюс лёгкое медленное покачивание
-        if mood == "bad":
-            swim = math.sin(ph * 0.5) * S * 0.01   # почти не плывёт
-        else:
-            swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        # реактивный ход гаснет к ошибке; плюс лёгкое медленное покачивание
+        swim_full = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        swim_calm = math.sin(ph * 0.5) * S * 0.01
+        swim = swim_full * (1 - bad_t) + swim_calm * bad_t
         hop_lift = -self._hop * S * 0.18           # «подскок» радости вверх
-        sink = S * 0.05 if mood == "bad" else 0.0  # поникла — чуть опустилась
+        sink = S * 0.05 * bad_t                     # поникла — плавно опускается
         base_w = S * 0.56
         base_h = S * 0.40
         w = base_w * (1 + 0.11 * pulse)           # толчок: уже+выше -> шире+ниже
@@ -515,13 +531,9 @@ class JellyfishVisual(ctk.CTkCanvas):
                             fx + frill_r, bell_bottom + frill_r,
                             start=180, extent=180, style="chord", fill=col, outline=col)
         # щупальца тянутся за телом (lean против дрейфа — как в воде)
-        lean = -drift * 0.7
-        amp = S * (0.03 + 0.08 * e)
-        length_k = 1.0
-        if mood == "bad":                 # обвисли — почти без волны, прямее и длиннее
-            amp *= 0.10
-            lean = 0.0
-            length_k = 1.20
+        lean = -drift * 0.7 * (1 - bad_t)
+        amp = S * (0.03 + 0.08 * e) * (1 - 0.90 * bad_t)   # к ошибке — почти без волны
+        length_k = 1.0 + 0.20 * bad_t                       # и чуть длиннее/прямее
         lw = max(2, int(S * 0.042))
         # длинные волнистые щупальца
         n = 7
@@ -558,7 +570,7 @@ class JellyfishVisual(ctk.CTkCanvas):
         IS = S * SS
         e = self._energy
         ph = self._phase
-        mood, col, gloss_soft, gloss_bright = self._mood_palette()
+        col, gloss_soft, gloss_bright, bad_t = self._mood_params()
 
         def h2(hx):
             hx = hx.lstrip("#")
@@ -579,32 +591,23 @@ class JellyfishVisual(ctk.CTkCanvas):
             return [x0 * SS, y0 * SS, x1 * SS, y1 * SS]
 
         cx = S / 2
-        pulse = math.sin(ph)
-        if mood == "bad":
-            pulse *= 0.30
-        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e)
-        if mood == "bad":
-            drift *= 0.30
+        pulse = math.sin(ph) * (1 - 0.70 * bad_t)
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e) * (1 - 0.70 * bad_t)
         cx += drift
-        if mood == "bad":
-            swim = math.sin(ph * 0.5) * S * 0.01
-        else:
-            swim = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        swim_full = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        swim_calm = math.sin(ph * 0.5) * S * 0.01
+        swim = swim_full * (1 - bad_t) + swim_calm * bad_t
         hop_lift = -self._hop * S * 0.18
-        sink = S * 0.05 if mood == "bad" else 0.0
+        sink = S * 0.05 * bad_t
         base_w, base_h = S * 0.56, S * 0.40
         w = base_w * (1 + 0.11 * pulse)
         h = base_h * (1 - 0.11 * pulse)
         dome_top = S * 0.17 + swim + hop_lift + sink
         bell_bottom = dome_top + h
 
-        lean = -drift * 0.7
-        amp = S * (0.03 + 0.08 * e)
-        length_k = 1.0
-        if mood == "bad":
-            amp *= 0.10
-            lean = 0.0
-            length_k = 1.20
+        lean = -drift * 0.7 * (1 - bad_t)
+        amp = S * (0.03 + 0.08 * e) * (1 - 0.90 * bad_t)
+        length_k = 1.0 + 0.20 * bad_t
         lw = max(2.0, S * 0.045)
 
         def tentacle(bx, length, wave_fn, wbase, wtip):
