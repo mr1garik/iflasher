@@ -2209,33 +2209,28 @@ class FirmwarePage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        # ВЫДЕЛЕННЫЙ блок «Добавить прошивку» — сразу видно, куда добавлять файл
-        add = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=14, border_width=1, border_color=BORDER)
+        # компактная полоска «Добавить прошивку» — иконка + заголовок + кнопки
+        add = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=12, border_width=1, border_color=BORDER)
         add.grid(row=0, column=0, sticky="ew", pady=(0, 12))
         add.grid_columnconfigure(1, weight=1)
-        badge = ctk.CTkFrame(add, width=48, height=48, corner_radius=24, fg_color=ACCENT)
-        badge.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=16)
+        badge = ctk.CTkFrame(add, width=34, height=34, corner_radius=17, fg_color=ACCENT)
+        badge.grid(row=0, column=0, padx=(12, 10), pady=10)
         badge.grid_propagate(False)
-        ctk.CTkLabel(badge, text="+", font=font(26, True), text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46,
-                                                                                          anchor="center")
-        ctk.CTkLabel(add, text=tr("Добавить прошивку", "Add firmware"), font=font(16, True), text_color=TEXT,
-                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
-        add_desc = tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
-                      "Choose your own .ipsw file on the computer, or download the latest iOS for the phone.")
+        ctk.CTkLabel(badge, text="+", font=font(20, True), text_color=ACCENT_TEXT).place(
+            relx=0.5, rely=0.45, anchor="center")
+        title = tr("Добавить прошивку", "Add firmware")
         if getattr(app, "_dnd_ok", False):
-            add_desc += tr("\nИли перетащите файл .ipsw прямо в окно.",
-                           "\nOr drag an .ipsw file right into the window.")
-        ctk.CTkLabel(add, text=add_desc,
-                     font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=300).grid(
-            row=1, column=1, sticky="nw", pady=(2, 16))
+            title += tr("  ·  или перетащите .ipsw сюда", "  ·  or drop an .ipsw here")
+        ctk.CTkLabel(add, text=title, font=font(14, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="w")
         actions = ctk.CTkFrame(add, fg_color="transparent")
-        actions.grid(row=0, column=2, rowspan=2, padx=16)
-        primary_button(actions, tr("Выбрать файл .ipsw", "Choose .ipsw file"), self.open_file, width=180).pack(
-            side="left", padx=4)
+        actions.grid(row=0, column=2, padx=(8, 10))
+        primary_button(actions, tr("Выбрать .ipsw", "Choose .ipsw"), self.open_file, width=150).pack(
+            side="left", padx=3)
         secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=160).pack(
-            side="left", padx=4)
+            side="left", padx=3)
         secondary_button(actions, tr("Загрузить прошивки…", "Download firmware…"),
-                         self.open_download_center, width=175).pack(side="left", padx=4)
+                         self.open_download_center, width=175).pack(side="left", padx=3)
         self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # панель над таблицей
