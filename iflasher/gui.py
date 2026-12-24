@@ -2461,6 +2461,7 @@ class FirmwarePage(ctk.CTkFrame):
             self._eta = None
             self._eta_samples = []
             self._pct_shown = 0.0
+            self._overall_shown = 0.0
             self._last_step = None
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
@@ -3023,8 +3024,11 @@ class FirmwarePage(ctk.CTkFrame):
 
     def _show_flash(self, ev: ProgressEvent) -> None:
         self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
-        ease_bar(self.prog_bar, ev.overall)
-        target = ev.overall * 100
+        # полоса только растёт: внеочередные/повторные события не дёргают её назад
+        shown = max(getattr(self, "_overall_shown", 0.0), ev.overall)
+        self._overall_shown = shown
+        ease_bar(self.prog_bar, shown)
+        target = shown * 100
         ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
         self._pct_shown = target
         # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером

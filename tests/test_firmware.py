@@ -339,3 +339,47 @@ def test_run_multi_flash_skips_no_ecid(tmp_path, monkeypatch):
     restore.run_multi_flash(fw, Mode.UPDATE, devs, lambda e, k, d: events.append(k),
                             cache_dir=tmp_path / "cache")
     assert events == ["skip"]
+
+
+def test_progress_never_false_100():
+    """Парсер прогресса никогда не выдаёт ровно 100% — честные 100% ставит
+    только успешное завершение процесса."""
+    for step in range(0, 8):
+        for frac in (0.0, 0.5, 1.0, 1.5):
+            ov = restore.overall_progress(step, frac)
+            assert 0.0 <= ov <= 0.99
+
+
+def test_upload_img_no_midflash_jump():
+    """UPLOAD_IMG (код 7) идёт ВНУТРИ передачи данных: на половине он не должен
+    выбрасывать полосу к ~100% (прежний баг numeric-order давал ~0.96)."""
+    assert restore.overall_progress(7, 0.5) < 0.8
+    # и он идёт раньше проверки/записи системы по времени
+    assert restore.overall_progress(7, 1.0) <= restore.overall_progress(3, 0.0)
+
+
+def test_progress_phase_order_and_within_phase():
+    # внутри одного шага доля растёт
+    assert restore.overall_progress(2, 0.1) < restore.overall_progress(2, 0.9)
+    # конец передачи ОС (2) не позже начала проверки (3) по шкале
+    assert restore.overall_progress(2, 1.0) <= restore.overall_progress(3, 0.0)
+
+
+def test_progress_monotonic_with_ui_guard():
+    """Сымитировать реальный поток событий в порядке по времени и проверить,
+    что с UI-защитой (только-вверх) полоса не откатывается назад."""
+    seq = [(0, 0.0), (0, 0.8), (1, 0.0), (1, 1.0), (2, 0.0), (2, 1.0),
+           (7, 0.0), (7, 1.0), (3, 0.0), (3, 1.0), (4, 0.0), (4, 1.0),
+           (5, 1.0), (6, 1.0)]
+    shown = 0.0
+    for step, frac in seq:
+        ov = max(shown, restore.overall_progress(step, frac))
+        assert ov >= shown           # никогда не назад
+        assert ov <= 0.99
+        shown = ov
+
+
+def test_parse_progress_line_caps():
+    ev = parse_progress_line("progress: 7 0.5")
+    assert ev is not None and ev.step == 7
+    assert ev.overall < 0.9
