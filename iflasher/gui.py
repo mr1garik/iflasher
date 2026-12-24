@@ -5065,7 +5065,9 @@ class SettingsPage(ctk.CTkFrame):
                                    "Program options and information about the app."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 8))
 
-        row = 2  # сквозной счётчик строк в body
+        self._build_status_card(body).grid(row=2, column=0, sticky="ew", pady=(10, 2))
+
+        row = 3  # сквозной счётчик строк в body
 
         # ============ Оформление ============
         section_head(body, tr("Оформление", "Appearance")).grid(row=row, column=0, sticky="w", pady=(16, 8))
@@ -5176,11 +5178,6 @@ class SettingsPage(ctk.CTkFrame):
         self.notify_var = ctk.BooleanVar(value=bool(self.cfg.get("notify_done", True)))
         self._switch(right, self.notify_var, self.toggle_notify_done)
 
-        # текущая версия + проверить сейчас
-        _fr, left, right = self._row(upc, tr("Текущая версия", "Current version"), f"v{__version__}", icon="info")
-        secondary_button(right, tr("Проверить сейчас", "Check now"),
-                         lambda: self.app._check_update(silent=False), width=150).pack()
-
         # ============ Дополнительно ============
         section_head(body, tr("Дополнительно", "Advanced")).grid(row=row, column=0, sticky="w", pady=(20, 8))
         row += 1
@@ -5255,7 +5252,7 @@ class SettingsPage(ctk.CTkFrame):
         if not first:
             ctk.CTkFrame(parent, height=2, corner_radius=0, fg_color=DIVIDER).pack(fill="x", padx=18)
         fr = ctk.CTkFrame(parent, fg_color="transparent")
-        fr.pack(fill="x", padx=18, pady=14)
+        fr.pack(fill="x", padx=18, pady=11)
         fr.grid_columnconfigure(1, weight=1)
         if icon:
             box = ctk.CTkFrame(fr, width=34, height=34, corner_radius=9, fg_color=ACCENT_SOFT)
@@ -5271,6 +5268,71 @@ class SettingsPage(ctk.CTkFrame):
         right = ctk.CTkFrame(fr, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(16, 0))
         return fr, left, right
+
+    def _build_status_card(self, parent):
+        """Шапка «Готовность»: логотип, версия/платформа, быстрые кнопки и
+        пилюли готовности (найдены ли инструменты прошивки, выбрана ли папка)."""
+        card = Card(parent)
+        card.grid_columnconfigure(1, weight=1)
+
+        # логотип
+        try:
+            self._st_logo = tk.PhotoImage(file=asset_path("icon_256.png")).subsample(6, 6)
+            tk.Label(card, image=self._st_logo, bd=0, highlightthickness=0,
+                     bg=CARD[0] if ctk.get_appearance_mode().lower() == "light" else CARD[1]).grid(
+                row=0, column=0, rowspan=2, padx=(16, 12), pady=(16, 0), sticky="n")
+        except Exception:  # noqa: BLE001
+            pass
+
+        ctk.CTkLabel(card, text="iFlasher", font=font(18, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
+        plat = f"{platform.system()} · Python {platform.python_version()}"
+        ctk.CTkLabel(card, text=f"v{__version__} · {plat}", font=font(11), text_color=MUTED,
+                     anchor="w").grid(row=1, column=1, sticky="nw", pady=(0, 2))
+
+        btns = ctk.CTkFrame(card, fg_color="transparent")
+        btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(12, 16), pady=(14, 0))
+        secondary_button(btns, tr("Проверить обновления", "Check updates"),
+                         lambda: self.app._check_update(silent=False), width=170).pack(pady=(0, 6))
+        secondary_button(btns, tr("Журнал ошибок", "Error log"),
+                         self._open_errlog, width=170).pack()
+
+        # пилюли готовности
+        pills = ctk.CTkFrame(card, fg_color="transparent")
+        pills.grid(row=2, column=0, columnspan=3, sticky="w", padx=16, pady=(12, 16))
+        has_idr = bool(find_tool("idevicerestore"))
+        has_irec = bool(find_tool("irecovery"))
+        has_folder = bool(self.cfg.get("library"))
+        self._pill(pills, "idevicerestore", "ok" if has_idr else "bad").pack(side="left", padx=(0, 8))
+        self._pill(pills, "irecovery", "ok" if has_irec else "bad").pack(side="left", padx=(0, 8))
+        self._pill(pills, tr("папка прошивок", "firmware folder"),
+                   "ok" if has_folder else "warn").pack(side="left")
+        return card
+
+    def _pill(self, parent, text: str, kind: str):
+        """Маленькая пилюля-индикатор: цветная точка + подпись."""
+        bg, fg = BADGE.get(kind, BADGE["info"])
+        pill = ctk.CTkFrame(parent, fg_color=bg, corner_radius=10)
+        dot = "✓" if kind == "ok" else ("•" if kind == "warn" else "✕")
+        ctk.CTkLabel(pill, text=f"{dot} {text}", font=font(11, True), text_color=fg,
+                     anchor="w").pack(padx=10, pady=4)
+        return pill
+
+    def _open_errlog(self) -> None:
+        if not errlog.LOG.exists():
+            messagebox.showinfo(tr("Журнал ошибок", "Error log"),
+                                tr("Ошибок пока не записано — это хорошо.",
+                                   "No errors logged yet — that's good."))
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(errlog.LOG))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(errlog.LOG)])
+            else:
+                subprocess.Popen(["xdg-open", str(errlog.LOG)])
+        except OSError as e:
+            messagebox.showerror(tr("Журнал ошибок", "Error log"), str(e))
 
     def _switch(self, right, var, command):
         """Единый стиль переключателя-тумблера."""
