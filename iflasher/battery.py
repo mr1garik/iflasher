@@ -229,12 +229,26 @@ def diagnose(r: BatteryReport) -> list[Finding]:
                    "The cycle counter was probably reset with a programmer. The battery may be used."),
             ))
         elif r.cycle_count >= limit:
-            findings.append(Finding(
-                Level.WARNING, tr(f"Циклов: {r.cycle_count} (ресурс по Apple — {limit})",
-                                  f"Cycles: {r.cycle_count} (Apple's rated limit is {limit})"),
-                tr("Аккумулятор выработал расчётный ресурс, скоро износ будет заметен.",
-                   "The battery has reached its rated service life; wear will soon become noticeable."),
-            ))
+            # Если здоровье ещё в норме — превышение ресурса НЕ тревога, а хорошая
+            # новость: батарея держится лучше ожидаемого. Тревожим только когда
+            # здоровье уже просело (или неизвестно).
+            healthy = r.health_percent is not None and r.health_percent >= SERVICE_HEALTH_THRESHOLD
+            if healthy:
+                findings.append(Finding(
+                    Level.OK, tr(f"Циклов: {r.cycle_count} (ресурс по Apple — {limit}), но здоровье в норме",
+                                 f"Cycles: {r.cycle_count} (Apple's rated limit is {limit}), but health is fine"),
+                    tr("Пройден расчётный ресурс, а ёмкость ещё хорошая — аккумулятор держится "
+                       "лучше ожидаемого. Просто следите за здоровьем со временем.",
+                       "Past the rated service life but capacity is still good — the battery is holding "
+                       "up better than expected. Just keep an eye on health over time."),
+                ))
+            else:
+                findings.append(Finding(
+                    Level.WARNING, tr(f"Циклов: {r.cycle_count} (ресурс по Apple — {limit})",
+                                      f"Cycles: {r.cycle_count} (Apple's rated limit is {limit})"),
+                    tr("Аккумулятор выработал расчётный ресурс, скоро износ будет заметен.",
+                       "The battery has reached its rated service life; wear will soon become noticeable."),
+                ))
 
     if r.temperature_c is not None and r.temperature_c >= HOT_TEMPERATURE_C:
         findings.append(Finding(
