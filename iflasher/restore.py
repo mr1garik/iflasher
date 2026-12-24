@@ -232,6 +232,12 @@ def preflight(device: DeviceState, fw: IpswInfo, mode: Mode, cache_dir: Path,
                              "пароль Apple ID владельца (блокировка активации).",
                              "ALL DATA ON THE PHONE WILL BE ERASED. After the reset you will need the "
                              "owner's Apple ID password (Activation Lock)."))
+        # сброс дольше и прерывать его опаснее — тоже требуем заряд
+        if device.battery_level is not None and device.battery_level < MIN_BATTERY_UPDATE:
+            p.errors.append(tr(f"Заряд {device.battery_level}%. Сброс длится дольше — подключите зарядку "
+                               f"и дождитесь хотя бы {MIN_BATTERY_UPDATE}%.",
+                               f"Battery is at {device.battery_level}%. A restore takes longer — plug in the "
+                               f"charger and wait for at least {MIN_BATTERY_UPDATE}%."))
 
     if signed_builds is not None and fw.build not in signed_builds:
         p.errors.append(tr(f"Apple больше не подписывает iOS {fw.version} ({fw.build}) — установить её нельзя.",

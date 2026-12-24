@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import platform
 import queue
 import re
 import subprocess
@@ -32,6 +33,12 @@ except Exception:  # noqa: BLE001 — без tkdnd просто нет drag&drop
 
 from iflasher import __version__
 from iflasher import icons as _icons
+
+try:  # Pillow для «прорисованной» медузы (сглаживание, мягкий блик)
+    from PIL import Image as _PILImage, ImageDraw as _PILDraw, ImageFilter as _PILFilter, ImageTk as _PILImageTk
+    _HAVE_JELLY_PIL = bool(_icons.HAVE_PIL)
+except Exception:  # noqa: BLE001
+    _HAVE_JELLY_PIL = False
 from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD, Level, PairingState,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
@@ -42,8 +49,8 @@ from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
-                              list_devices, preflight, run_flash, run_flash_plans)
+                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, find_tool,
+                              is_cached, list_devices, preflight, run_flash, run_flash_plans)
 from iflasher.storage import human_size, library_warnings
 from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
                              install_update)
@@ -156,10 +163,19 @@ def ease_out(t: float) -> float:
 # мгновенно прыгают к финалу (App держит его в актуальном состоянии).
 REDUCE_MOTION = False
 
+# Пауза непрерывных анимаций (медуза), когда окно свёрнуто/неактивно —
+# чтобы не грузить слабые ПК вхолостую.
+ANIM_PAUSED = False
+
 
 def set_reduce_motion(on: bool) -> None:
     global REDUCE_MOTION
     REDUCE_MOTION = bool(on)
+
+
+def set_anim_paused(on: bool) -> None:
+    global ANIM_PAUSED
+    ANIM_PAUSED = bool(on)
 
 
 def tween(widget, ms: int, apply, *, done=None, ease=ease_out) -> None:
@@ -325,6 +341,362 @@ class Spinner(ctk.CTkCanvas):
                         style="arc", outline=_resolve(self.color), width=2)
         self._angle = (self._angle - 20) % 360
         self.after(28, self._spin)
+
+
+class JellyfishVisual(ctk.CTkCanvas):
+    """Медуза-маскот: пульсирующий купол + волнистые щупальца.
+
+    Ритм «плавания» зависит от «энергии» (0..1): чем выше — тем быстрее и
+    размашистее. Энергия затухает к спокойному базовому уровню, а bump() её
+    подкидывает — поэтому на активных событиях прошивки медуза ускоряется, а
+    на паузах затихает. Уважает режим «Уменьшить движение» (рисуется статично).
+    """
+
+    def __init__(self, master, size: int = 48, color=ACCENT, bg=ACCENT_SOFT) -> None:
+        self._bg = bg
+        super().__init__(master, width=size, height=size, highlightthickness=0, bd=0)
+        self.size = size
+        self.color = color
+        self._phase = 0.0
+        self._energy = 0.18        # текущая «энергия» (скорость пульса)
+        self._base = 0.18          # спокойный базовый уровень
+        self._run = False
+        self._mood = "swim"        # цель: swim | ok (успех) | bad (ошибка)
+        self._mood_t = 0.0         # 0..1 — насколько «проявлено» настроение (для плавных переходов)
+        self._fade_kind = None     # какое настроение показываем во время перехода (ok/bad)
+        self._hop = 0.0            # затухающий «подскок» радости
+        self._photo = None         # ссылка на кадр PIL (чтобы не собрал GC)
+        self._sync_bg()
+
+    def _sync_bg(self) -> None:
+        try:
+            self.configure(bg=_resolve(self._bg))
+        except tk.TclError:
+            pass
+
+    def set_bg(self, bg) -> None:
+        self._bg = bg
+        self._sync_bg()
+
+    def bump(self, amount: float = 0.4) -> None:
+        """Подкинуть энергии — медуза ускоряется (вызывать на событиях прогресса)."""
+        self._energy = min(1.0, self._energy + amount)
+
+    def set_calm(self, calm: float) -> None:
+        """Базовый ритм покоя: 0 — почти замирает, 1 — бодро плавает."""
+        self._base = max(0.05, min(1.0, calm))
+
+    def celebrate(self) -> None:
+        """Успех: медуза радостно подскакивает и бодро плавает (плавно зеленеет)."""
+        self._mood = "ok"
+        self._fade_kind = "ok"
+        self._energy = 1.0
+        self._base = 0.5
+        self._hop = 1.0
+        if not self._run:
+            self.start()
+        elif REDUCE_MOTION:          # без анимации — проявить сразу
+            self._mood_t = 1.0
+            self._draw()
+
+    def droop(self) -> None:
+        """Ошибка: медуза плавно поникает — щупальца обвисают, ритм затихает."""
+        self._mood = "bad"
+        self._fade_kind = "bad"
+        self._energy = 0.0
+        self._base = 0.06
+        self._hop = 0.0
+        if not self._run:
+            self.start()
+        elif REDUCE_MOTION:
+            self._mood_t = 1.0
+            self._draw()
+
+    def reset_mood(self) -> None:
+        # возврат к обычному виду — цвет/форма плавно «стекают» обратно (_fade_kind
+        # сохраняем до конца перехода, его снимет _tick)
+        self._mood = "swim"
+        self._hop = 0.0
+        if REDUCE_MOTION:
+            self._mood_t = 0.0
+            self._fade_kind = None
+
+    def start(self) -> None:
+        if self._run:
+            return
+        self._run = True
+        if REDUCE_MOTION:
+            self._draw()          # статичный кадр, без цикла
+            return
+        self._tick()
+
+    def stop(self) -> None:
+        self._run = False
+        self.delete("all")
+
+    def _tick(self) -> None:
+        if not self._run:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if ANIM_PAUSED:            # окно свёрнуто/неактивно — спим, не рисуя
+            self.after(250, self._tick)
+            return
+        # энергия тянется к базовому уровню (затухание)
+        self._energy += (self._base - self._energy) * 0.04
+        self._hop *= 0.90          # «подскок» радости плавно гаснет
+        # плавный переход в настроение и обратно
+        target_t = 0.0 if self._mood == "swim" else 1.0
+        self._mood_t += (target_t - self._mood_t) * 0.12
+        if self._mood == "swim" and self._mood_t < 0.02:
+            self._mood_t = 0.0
+            self._fade_kind = None
+        bad_t = self._mood_t if self._fade_kind == "bad" else 0.0
+        speed_fast = 0.10 + 0.55 * self._energy
+        speed_slow = 0.05 + 0.08 * self._energy
+        speed = speed_fast * (1 - bad_t) + speed_slow * bad_t
+        self._phase += speed
+        self._draw()
+        self.after(40 if _HAVE_JELLY_PIL else 33, self._tick)
+
+    def _draw(self) -> None:
+        if _HAVE_JELLY_PIL:
+            try:
+                self._draw_pil()
+                return
+            except Exception:  # noqa: BLE001 — откат на векторную отрисовку
+                pass
+        self._draw_vector()
+
+    # --- параметры «настроения» с плавным переходом (общие для вектора и PIL) ---
+    def _mood_params(self):
+        mt = self._mood_t
+        kind = self._fade_kind
+        swim = _resolve(self.color)
+        soft0, bright0 = "#F0A98C", "#FDE7DA"
+        if kind == "ok":                          # успех — плавно зеленеет
+            col = _mix(swim, _resolve(("#2CA866", "#52C98A")), mt)
+            soft = _mix(soft0, "#8ED4AC", mt)
+            bright = _mix(bright0, "#E4F5EC", mt)
+        elif kind == "bad":                        # ошибка — плавно тускнеет
+            col = _mix(swim, _resolve(("#C06B55", "#D08A76")), mt)
+            soft = _mix(soft0, "#D2A594", mt)
+            bright = _mix(bright0, "#EFD8CD", mt)
+        else:
+            col, soft, bright = swim, soft0, bright0
+        bad_t = mt if kind == "bad" else 0.0
+        return col, soft, bright, bad_t
+
+    def _draw_vector(self) -> None:
+        self._sync_bg()
+        self.delete("all")
+        S = self.size
+        cx = S / 2
+        e = self._energy
+        ph = self._phase
+        col, gloss_soft, gloss_bright, bad_t = self._mood_params()
+        pulse = math.sin(ph) * (1 - 0.70 * bad_t)      # при ошибке еле «дышит»
+        # горизонтальный дрейф — чуть сильнее при высокой энергии
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e) * (1 - 0.70 * bad_t)
+        cx = cx + drift
+        # реактивный ход гаснет к ошибке; плюс лёгкое медленное покачивание
+        swim_full = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        swim_calm = math.sin(ph * 0.5) * S * 0.01
+        swim = swim_full * (1 - bad_t) + swim_calm * bad_t
+        hop_lift = -self._hop * S * 0.18           # «подскок» радости вверх
+        sink = S * 0.05 * bad_t                     # поникла — плавно опускается
+        base_w = S * 0.56
+        base_h = S * 0.40
+        w = base_w * (1 + 0.11 * pulse)           # толчок: уже+выше -> шире+ниже
+        h = base_h * (1 - 0.11 * pulse)
+        dome_top = S * 0.17 + swim + hop_lift + sink
+        bell_bottom = dome_top + h
+        # купол (верхняя половина эллипса)
+        self.create_arc(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h,
+                        start=0, extent=180, style="chord", fill=col, outline=col)
+        # глянцевый блик «гуляет» по куполу — будто свет играет на желе
+        gph = ph * 0.6
+        gx = math.sin(gph) * w * 0.07
+        gy = math.cos(gph * 0.9) * h * 0.08
+        gcx, gcy = cx - w * 0.15 + gx, dome_top + h * 0.46 + gy
+        gw, gh = w * 0.24, h * 0.62
+        self.create_oval(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2,
+                         fill=gloss_soft, outline=gloss_soft)
+        iw, ih = gw * 0.52, gh * 0.60
+        icx, icy = gcx - gw * 0.08, gcy - gh * 0.14
+        self.create_oval(icx - iw / 2, icy - ih / 2, icx + iw / 2, icy + ih / 2,
+                         fill=gloss_bright, outline=gloss_bright)
+        # искорка мерцает и слегка смещается — отдельная «жизнь»
+        tw = 0.30 + 0.70 * abs(math.sin(ph * 1.2 + 0.7))
+        sr = max(0.8, w * 0.05 * tw)
+        scx = cx + w * 0.10 + math.sin(gph + 1.0) * w * 0.05
+        scy = dome_top + h * 0.26 + math.cos(gph) * h * 0.06
+        self.create_oval(scx - sr, scy - sr, scx + sr, scy + sr,
+                         fill=gloss_bright, outline=gloss_bright)
+        # оборка-кромка купола (4 фестона)
+        frill_r = w / 8
+        for k in range(4):
+            fx = cx - w / 2 + frill_r * (2 * k + 1)
+            self.create_arc(fx - frill_r, bell_bottom - frill_r,
+                            fx + frill_r, bell_bottom + frill_r,
+                            start=180, extent=180, style="chord", fill=col, outline=col)
+        # щупальца тянутся за телом (lean против дрейфа — как в воде)
+        lean = -drift * 0.7 * (1 - bad_t)
+        amp = S * (0.03 + 0.08 * e) * (1 - 0.90 * bad_t)   # к ошибке — почти без волны
+        length_k = 1.0 + 0.20 * bad_t                       # и чуть длиннее/прямее
+        lw = max(2, int(S * 0.042))
+        # длинные волнистые щупальца
+        n = 7
+        for i in range(n):
+            bx = cx - w * 0.34 + i * (w * 0.68 / (n - 1))
+            lag = i * 0.6
+            length = S * (0.30 + 0.08 * math.sin(i * 1.7)) * length_k   # разная длина
+            pts = []
+            seg = 8
+            for j in range(seg + 1):
+                t = j / seg
+                yy = bell_bottom - frill_r * 0.3 + t * length
+                wave = (math.sin(ph * 1.1 + lag + t * 3.0) * 0.7
+                        + math.sin(ph * 0.6 + lag * 1.3 + t * 1.7) * 0.3)
+                xx = bx + wave * amp * t + lean * t
+                pts.extend((xx, yy))
+            self.create_line(*pts, smooth=True, width=lw, fill=col, capstyle="round")
+        # пара коротких «оральных рук» по центру — чуть толще и живее
+        for i in range(2):
+            bx = cx + (i - 0.5) * w * 0.18
+            pts = []
+            for j in range(6):
+                t = j / 5
+                yy = bell_bottom + t * S * 0.40
+                xx = bx + math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.4 * t + lean * t
+                pts.extend((xx, yy))
+            self.create_line(*pts, smooth=True, width=max(2, lw), fill=col, capstyle="round")
+
+    def _draw_pil(self) -> None:
+        """Прорисованная медуза через Pillow: сглаживание, мягкое свечение-блик,
+        сужающиеся щупальца. Кадр рисуется с запасом (supersampling) и ужимается."""
+        S = self.size
+        SS = 3 if S <= 140 else 2
+        IS = S * SS
+        e = self._energy
+        ph = self._phase
+        col, gloss_soft, gloss_bright, bad_t = self._mood_params()
+
+        def h2(hx):
+            hx = hx.lstrip("#")
+            return (int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16))
+
+        def toward(rgb, tgt, t):
+            return tuple(int(rgb[k] + (tgt[k] - rgb[k]) * t) for k in range(3))
+
+        col_rgb = h2(col)
+        cap_rgb = toward(col_rgb, (255, 255, 255), 0.16)
+        rim_rgb = toward(col_rgb, (0, 0, 0), 0.16)
+
+        bg = _resolve(self._bg)
+        im = _PILImage.new("RGB", (IS, IS), h2(bg))
+        d = _PILDraw.Draw(im, "RGBA")
+
+        def box(x0, y0, x1, y1):
+            return [x0 * SS, y0 * SS, x1 * SS, y1 * SS]
+
+        cx = S / 2
+        pulse = math.sin(ph) * (1 - 0.70 * bad_t)
+        drift = math.sin(ph * 0.33) * S * (0.04 + 0.06 * e) * (1 - 0.70 * bad_t)
+        cx += drift
+        swim_full = -math.cos(ph) * S * 0.04 + math.sin(ph * 0.5) * S * 0.02
+        swim_calm = math.sin(ph * 0.5) * S * 0.01
+        swim = swim_full * (1 - bad_t) + swim_calm * bad_t
+        hop_lift = -self._hop * S * 0.18
+        sink = S * 0.05 * bad_t
+        base_w, base_h = S * 0.56, S * 0.40
+        w = base_w * (1 + 0.11 * pulse)
+        h = base_h * (1 - 0.11 * pulse)
+        dome_top = S * 0.17 + swim + hop_lift + sink
+        bell_bottom = dome_top + h
+
+        lean = -drift * 0.7 * (1 - bad_t)
+        amp = S * (0.03 + 0.08 * e) * (1 - 0.90 * bad_t)
+        length_k = 1.0 + 0.20 * bad_t
+        lw = max(2.0, S * 0.045)
+
+        def tentacle(bx, length, wave_fn, wbase, wtip):
+            seg = 22
+            prev = None
+            for j in range(seg + 1):
+                t = j / seg
+                yy = bell_bottom - (w / 8) * 0.3 + t * length
+                xx = bx + wave_fn(t)
+                r = (wbase * (1 - t) + wtip * t) * SS
+                d.ellipse([xx * SS - r, yy * SS - r, xx * SS + r, yy * SS + r], fill=col)
+                if prev is not None:   # залить стык, чтобы линия была гладкой
+                    px, py = prev
+                    d.line([px * SS, py * SS, xx * SS, yy * SS], fill=col, width=int(2 * r))
+                prev = (xx, yy)
+
+        n = 7
+        for i in range(n):
+            bx = cx - w * 0.34 + i * (w * 0.68 / (n - 1))
+            lag = i * 0.6
+            length = S * (0.30 + 0.08 * math.sin(i * 1.7)) * length_k
+
+            def wave(t, lag=lag):
+                return (math.sin(ph * 1.1 + lag + t * 3.0) * 0.7
+                        + math.sin(ph * 0.6 + lag * 1.3 + t * 1.7) * 0.3) * amp * t + lean * t
+            tentacle(bx, length, wave, lw * 0.55, lw * 0.14)
+
+        for i in range(2):
+            bx = cx + (i - 0.5) * w * 0.18
+
+            def wave(t, i=i):
+                return math.sin(ph * 1.3 + i * 1.6 + t * 2.4) * amp * 1.4 * t + lean * t
+            tentacle(bx, S * 0.40, wave, lw * 0.62, lw * 0.18)
+
+        # купол + объём (светлее сверху, тень по нижней кромке)
+        d.chord(box(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h), 180, 360, fill=col)
+        d.chord(box(cx - w * 0.40, dome_top + h * 0.05, cx + w * 0.40, dome_top + h * 1.5),
+                180, 360, fill=(*cap_rgb, 150))
+        d.arc(box(cx - w / 2, dome_top, cx + w / 2, dome_top + 2 * h), 150, 210,
+              fill=(*rim_rgb, 170), width=max(1, int(lw * 0.5 * SS)))
+
+        # оборка-кромка (4 фестона)
+        fr = w / 8
+        for k in range(4):
+            fx = cx - w / 2 + fr * (2 * k + 1)
+            d.pieslice(box(fx - fr, bell_bottom - fr, fx + fr, bell_bottom + fr), 0, 180, fill=col)
+
+        # мягкое свечение-блик (отдельный слой с размытием) + искорка
+        gl = _PILImage.new("RGBA", (IS, IS), (0, 0, 0, 0))
+        gd = _PILDraw.Draw(gl)
+        gph = ph * 0.6
+        gx = math.sin(gph) * w * 0.07
+        gy = math.cos(gph * 0.9) * h * 0.08
+        gcx, gcy = cx - w * 0.15 + gx, dome_top + h * 0.46 + gy
+        gw, gh = w * 0.24, h * 0.62
+        gd.ellipse(box(gcx - gw / 2, gcy - gh / 2, gcx + gw / 2, gcy + gh / 2),
+                   fill=(*h2(gloss_soft), 150))
+        iw, ih = gw * 0.52, gh * 0.60
+        icx, icy = gcx - gw * 0.08, gcy - gh * 0.14
+        gd.ellipse(box(icx - iw / 2, icy - ih / 2, icx + iw / 2, icy + ih / 2),
+                   fill=(*h2(gloss_bright), 220))
+        gl = gl.filter(_PILFilter.GaussianBlur(SS * 1.6))
+        im.paste(gl, (0, 0), gl)
+
+        tw = 0.30 + 0.70 * abs(math.sin(ph * 1.2 + 0.7))
+        sr = max(0.8, w * 0.05 * tw) * SS
+        scx = (cx + w * 0.10 + math.sin(gph + 1.0) * w * 0.05) * SS
+        scy = (dome_top + h * 0.26 + math.cos(gph) * h * 0.06) * SS
+        d2 = _PILDraw.Draw(im)
+        d2.ellipse([scx - sr, scy - sr, scx + sr, scy + sr], fill=h2(gloss_bright))
+
+        im = im.resize((S, S), _PILImage.LANCZOS)
+        self._photo = _PILImageTk.PhotoImage(im)
+        self._sync_bg()
+        self.delete("all")
+        self.create_image(S / 2, S / 2, image=self._photo)
 
 
 def fmt_eta(sec: float) -> str:
@@ -734,6 +1106,57 @@ def link_button(master, text, command):
                          fg_color="transparent", hover_color=HOVER, text_color=MUTED, width=10)
 
 
+def _center_on_parent(win, parent) -> None:
+    """Ставим окно по центру родителя (чуть выше середины — так приятнее)."""
+    try:
+        top = parent.winfo_toplevel()
+        pw, ph = top.winfo_width(), top.winfo_height()
+        px, py = top.winfo_rootx(), top.winfo_rooty()
+        ww, wh = win.winfo_width(), win.winfo_height()
+        if ww <= 1:                       # геометрия ещё не применилась
+            ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = px + max(0, (pw - ww) // 2)
+        y = py + max(0, (ph - wh) // 3)
+        win.geometry(f"+{x}+{y}")
+    except tk.TclError:
+        pass
+
+
+def setup_dialog(win, parent, *, on_enter=None, on_escape=None) -> None:
+    """Единая логика всплывающих окон: модальность, центрирование по родителю,
+    клавиши Esc (закрыть) и Enter (главное действие), фокус на окне.
+
+    Раньше окна лишь вызывали grab_set и открывались где попало — теперь
+    они центрируются, перехватывают клавиатуру и ведут себя предсказуемо."""
+    close = on_escape or win.destroy
+    win.bind("<Escape>", lambda _e: close())
+    if on_enter is not None:
+        def _enter(_e=None):
+            w = win.focus_get()
+            # не перехватываем Enter в многострочном поле ввода
+            if isinstance(w, (ctk.CTkTextbox, tk.Text)):
+                return
+            on_enter()
+        win.bind("<Return>", _enter)
+        win.bind("<KP_Enter>", _enter)
+
+    def _ready():
+        try:
+            win.update_idletasks()
+            _center_on_parent(win, parent)
+            win.grab_set()
+            win.lift()
+            win.focus_force()
+        except tk.TclError:
+            pass
+
+    try:
+        win.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    win.after(50, _ready)
+
+
 def section_head(master, text: str, **kw):
     """Единый заголовок раздела: маленькие ПРОПИСНЫЕ приглушённые буквы (как в iActivator)."""
     return ctk.CTkLabel(master, text=text.upper(), font=font(11, True), text_color=MUTED,
@@ -854,7 +1277,7 @@ class InfoDialog(ctk.CTkToplevel):
         box.insert("1.0", text)
         box.configure(state="disabled")
         primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(anchor="e", padx=20, pady=16)
-        self.after(50, self.grab_set)
+        setup_dialog(self, master, on_enter=self.destroy)
 
 
 class ProjectCard(ctk.CTkFrame):
@@ -969,8 +1392,10 @@ class TabButton(ctk.CTkFrame):
 
     def set_active(self, on: bool) -> None:
         self.active = on
+        # активная — белая плашка с тонкой АКЦЕНТНОЙ рамкой (ярче прежней бледной),
+        # чётко «выбранная» и в фирменном цвете
         self.configure(fg_color=CARD if on else "transparent",
-                       border_width=1 if on else 0, border_color=BORDER)
+                       border_width=1 if on else 0, border_color=ACCENT)
         self.lbl.configure(text_color=ACCENT if on else MUTED)
         self.ic.set_tone("accent" if on else "muted")
         self.ic.set_bg(CARD if on else self.base_bg)
@@ -978,8 +1403,11 @@ class TabButton(ctk.CTkFrame):
     def _hover(self, on: bool) -> None:
         if self.active:
             return
+        # наведение даёт мягкую подсветку плашки — вкладка ощущается нажимаемой
+        self.configure(fg_color=HOVER if on else "transparent")
         self.lbl.configure(text_color=TEXT if on else MUTED)
         self.ic.set_tone("text" if on else "muted")
+        self.ic.set_bg(HOVER if on else self.base_bg)
 
 
 class Tooltip:
@@ -1483,8 +1911,16 @@ class DevicePage(ctk.CTkFrame):
         inner.grid(row=1, column=0, sticky="nsew")
         inner.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(inner, text=tr("С чего начать", "Getting started"), font=font(20, True),
-                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 2))
+        head = ctk.CTkFrame(inner, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(head, text=tr("С чего начать", "Getting started"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
+        # спокойная медуза-маскот: пустой экран «дышит», пока телефон не подключён
+        self.welcome_jelly = JellyfishVisual(head, size=48, bg=_resolve(BG))
+        self.welcome_jelly.grid(row=0, column=1, sticky="e", padx=(8, 2))
+        self.welcome_jelly.set_calm(True)
+        self.welcome_jelly.start()
         ctk.CTkLabel(inner, text=tr("Подключите iPhone кабелем — или сразу выберите задачу ниже.",
                                     "Connect the iPhone with a cable — or pick a task below."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 14))
@@ -1666,14 +2102,25 @@ class DevicePage(ctk.CTkFrame):
             self.upd.grid_remove()
             self.fix.grid_remove()
             self._upd_ready = False
+            self._dev_shown = False
             self.welcome.grid()
+            if hasattr(self, "welcome_jelly"):
+                self.welcome_jelly.start()   # экран снова виден — оживляем медузу
             return
+        first = not getattr(self, "_dev_shown", False)   # первое появление после «не подключено»
+        self._dev_shown = True
         self.welcome.grid_remove()
+        if hasattr(self, "welcome_jelly"):
+            self.welcome_jelly.stop()        # экран скрыт — не тратим CPU
         self.badges.grid()
         self.tiles.grid()
         self.info.grid()
         self.hint.grid()
         self.fix.grid()
+        if first and not REDUCE_MOTION:
+            # карточки устройства мягко «въезжают» при подключении телефона
+            reveal(self.tiles, top=0, bottom=12, drop=16)
+            reveal(self.info, top=0, bottom=0, drop=18)
         self._update_mode_notice(d)
         self._update_upgrade_card(d)
         # плитки-показатели
@@ -1843,13 +2290,15 @@ class FirmwarePage(ctk.CTkFrame):
         # действия
         act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        act.grid_columnconfigure(0, weight=1)
+        # обе кнопки равной ширины (50/50)
+        act.grid_columnconfigure(0, weight=1, uniform="act")
+        act.grid_columnconfigure(1, weight=1, uniform="act")
         self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
                                           lambda: self.flash(Mode.UPDATE))
         self.update_btn.grid(row=0, column=0, sticky="ew")
         self.erase_btn = secondary_button(act, tr("Восстановить со сбросом", "Restore with erase"),
-                                          lambda: self.flash(Mode.ERASE), danger=True, width=210)
-        self.erase_btn.grid(row=0, column=1, padx=(8, 0))
+                                          lambda: self.flash(Mode.ERASE), danger=True)
+        self.erase_btn.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         row2 = ctk.CTkFrame(self, fg_color="transparent")
         row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
@@ -1866,11 +2315,12 @@ class FirmwarePage(ctk.CTkFrame):
         # прогресс
         self.prog = Card(self)
         self.prog.grid_columnconfigure(1, weight=1)
-        pbox = self._pbox = ctk.CTkFrame(self.prog, width=48, height=48, corner_radius=13, fg_color=ACCENT_SOFT)
+        pbox = self._pbox = ctk.CTkFrame(self.prog, width=60, height=60, corner_radius=15, fg_color=ACCENT_SOFT)
         pbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=(16, 0))
         pbox.grid_propagate(False)
-        self.prog_spin = Spinner(pbox, size=26, color=ACCENT, bg=ACCENT_SOFT)
-        self.prog_spin.place(relx=0.5, rely=0.5, anchor="center")
+        # медуза-маскот: плавает во время прошивки, ускоряется на событиях прогресса
+        self.prog_jelly = JellyfishVisual(pbox, size=54, color=ACCENT, bg=ACCENT_SOFT)
+        self.prog_jelly.place(relx=0.5, rely=0.5, anchor="center")
         self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(15, True), text_color=TEXT, anchor="w")
         self.prog_title.grid(row=0, column=1, sticky="sw", pady=(16, 0))
         self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(26, True), text_color=ACCENT)
@@ -1934,7 +2384,14 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.grid_remove()
             self.log_btn.configure(text=tr("Подробности ▾", "Details ▾"))
 
-    def set_busy(self, busy: bool, title: str = "") -> None:
+    def _hide_prog(self) -> None:
+        if self.busy:
+            return
+        self.prog_jelly.stop()
+        self.prog_jelly.reset_mood()
+        self.prog.grid_remove()
+
+    def set_busy(self, busy: bool, title: str = "", outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.update_btn.configure(state="disabled" if busy else "normal")
@@ -1953,9 +2410,19 @@ class FirmwarePage(ctk.CTkFrame):
             self.log.configure(state="disabled")
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
-            self.prog_spin.start()
+            self.prog_jelly.start()
+        elif outcome == "ok":
+            # успех: медуза радуется, карточка задерживается на пару секунд
+            self.prog_bar.set(1.0)
+            self.prog_pct.configure(text="100%")
+            self.prog_jelly.celebrate()
+            self.after(4500, self._hide_prog)
+        elif outcome == "bad":
+            # ошибка: медуза поникает
+            self.prog_jelly.droop()
+            self.after(5000, self._hide_prog)
         else:
-            self.prog_spin.stop()
+            self.prog_jelly.stop()
             self.prog.grid_remove()
 
     def request_cancel(self) -> None:
@@ -2277,7 +2744,7 @@ class FirmwarePage(ctk.CTkFrame):
             return path
 
         def done(path):
-            self.set_busy(False)
+            self.set_busy(False, outcome="ok")
             self.status.configure(text=tr(f"Скачано: {path.name}", f"Downloaded: {path.name}"))
             self.app.notify_done(tr("Загрузка завершена", "Download complete"),
                                  tr(f"iOS {fw.version} скачана и проверена.",
@@ -2285,7 +2752,7 @@ class FirmwarePage(ctk.CTkFrame):
             self.scan()
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Скачивание", "Download"),
                                  str(e) or tr("Отменено. Часть сохранена — можно продолжить.",
                                               "Cancelled. The downloaded part is saved — you can resume."))
@@ -2295,8 +2762,89 @@ class FirmwarePage(ctk.CTkFrame):
     def _show_bytes(self, what: str, done: int, total: int) -> None:
         if total:
             self.prog_bar.set(done / total)
+            self.prog_jelly.bump(0.06)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
-            self.prog_sub.configure(text=f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}")
+            sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
+            rate = self._byte_rate(what, done)
+            if rate > 0:
+                sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
+                sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
+            self.prog_sub.configure(text=sub)
+
+    def _byte_rate(self, what: str, done: int) -> float:
+        """Сглаженная скорость загрузки (байт/с) по приращению за время.
+
+        Таймер сбрасывается на новом этапе (what меняется) или новом файле
+        (счётчик байт пошёл назад)."""
+        now = time.perf_counter()
+        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
+            self._db_what = what
+            self._db_rate = 0.0
+            self._db_lt = now
+            self._db_lb = done
+        self._db_done = done
+        dt = now - getattr(self, "_db_lt", now)
+        if dt >= 0.4:
+            inst = (done - getattr(self, "_db_lb", done)) / dt
+            prev = getattr(self, "_db_rate", 0.0)
+            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+            self._db_lt = now
+            self._db_lb = done
+        return getattr(self, "_db_rate", 0.0)
+
+    def _offer_backup(self) -> bool:
+        """Перед стиранием предлагаем сделать резервную копию.
+
+        Возвращает True — продолжать стирание, False — остановиться
+        (пользователь пойдёт делать копию или передумал)."""
+        ans = messagebox.askyesnocancel(
+            tr("Резервная копия", "Backup"),
+            tr("Стирание удалит ВСЕ данные (фото, сообщения, приложения). "
+               "Есть свежая резервная копия этого iPhone?\n\n"
+               "«Да» — копия есть, продолжить стирание.\n"
+               "«Нет» — покажу, как сделать копию (стирание отменится).\n"
+               "«Отмена» — не стирать.",
+               "Erasing will delete ALL data (photos, messages, apps). "
+               "Do you have a recent backup of this iPhone?\n\n"
+               "\u00abYes\u00bb — I have a backup, continue erasing.\n"
+               "\u00abNo\u00bb — show me how to make one (erase is cancelled).\n"
+               "\u00abCancel\u00bb — don't erase."),
+            icon="warning")
+        if ans is None:
+            return False          # Отмена
+        if ans:
+            return True           # копия есть — продолжаем
+        # копии нет — показываем инструкцию штатного механизма Apple
+        if sys.platform == "darwin":
+            steps = tr(
+                "Как сделать резервную копию на Mac:\n"
+                "1. Откройте Finder и выберите iPhone в боковой панели.\n"
+                "2. На вкладке «Основные» нажмите «Создать резервную копию сейчас».\n"
+                "3. Для сохранности паролей и «Здоровья» включите «Зашифровать "
+                "локальную копию» и задайте пароль.\n\n"
+                "После копии снова запустите стирание.",
+                "How to back up on a Mac:\n"
+                "1. Open Finder and select the iPhone in the sidebar.\n"
+                "2. On the General tab click \u00abBack Up Now\u00bb.\n"
+                "3. To keep passwords and Health data, enable \u00abEncrypt local "
+                "backup\u00bb and set a password.\n\n"
+                "After the backup, start erasing again.")
+        else:
+            steps = tr(
+                "Как сделать резервную копию на Windows:\n"
+                "1. Установите приложение «Apple Devices» (Microsoft Store) или iTunes.\n"
+                "2. Подключите iPhone, откройте приложение и выберите устройство.\n"
+                "3. Нажмите «Создать резервную копию сейчас». Для паролей и «Здоровья» "
+                "включите шифрование копии и задайте пароль.\n\n"
+                "После копии снова запустите стирание.",
+                "How to back up on Windows:\n"
+                "1. Install the \u00abApple Devices\u00bb app (Microsoft Store) or iTunes.\n"
+                "2. Connect the iPhone, open the app and select the device.\n"
+                "3. Click \u00abBack Up Now\u00bb. For passwords and Health data enable "
+                "backup encryption and set a password.\n\n"
+                "After the backup, start erasing again.")
+        messagebox.showinfo(tr("Как сделать резервную копию", "How to back up"), steps)
+        return False              # останавливаемся — пусть сделают копию
 
     # --- прошивка ---
     def flash(self, mode: Mode) -> None:
@@ -2325,10 +2873,13 @@ class FirmwarePage(ctk.CTkFrame):
                  "\n\nDo not disconnect the phone or turn off the computer until it finishes. Start?")
         if not messagebox.askyesno(title, text, icon="warning"):
             return
-        if mode is Mode.ERASE and not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
-                                                          tr("Точно стереть ВСЕ данные?",
-                                                             "Really erase ALL data?"), icon="warning"):
-            return
+        if mode is Mode.ERASE:
+            if not self._offer_backup():     # предложить резервную копию перед стиранием
+                return
+            if not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
+                                       tr("Точно стереть ВСЕ данные?",
+                                          "Really erase ALL data?"), icon="warning"):
+                return
         self.set_busy(True, tr(f"{title} до iOS {fw.version}", f"{title} to iOS {fw.version}"))
         self.prog_sub.configure(text=tr("Обычно занимает 10–30 минут", "Usually takes 10–30 minutes"))
         keep = self.fast_var.get()
@@ -2342,7 +2893,7 @@ class FirmwarePage(ctk.CTkFrame):
         mode_key = "erase" if mode is Mode.ERASE else "update"
 
         def done(_):
-            self.set_busy(False)
+            self.set_busy(False, outcome="ok")
             self.status.configure(text=tr("Готово! Телефон перезагружается.", "Done! The phone is restarting."))
             self.render_list()
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
@@ -2354,7 +2905,7 @@ class FirmwarePage(ctk.CTkFrame):
                                                          "Flashing complete. Wait for the phone to turn on."))
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
                            build=fw.build or "", mode=mode_key, result="error", detail=str(e)[:200])
@@ -2362,10 +2913,20 @@ class FirmwarePage(ctk.CTkFrame):
                                  tr("Произошла ошибка. Откройте программу для подробностей.",
                                     "An error occurred. Open the app for details."))
             messagebox.showerror(tr("Ошибка", "Error"), str(e))
+            # после неудачной прошивки телефон часто остаётся в Recovery —
+            # предлагаем сразу вывести его обратно в обычный режим
+            if messagebox.askyesno(
+                    tr("Телефон в Recovery?", "Phone in Recovery?"),
+                    tr("Если телефон остался в режиме Recovery (экран с кабелем), его нужно вывести "
+                       "обратно. Сделать это сейчас?\n\nПозже это доступно кнопкой «Выйти из Recovery».",
+                       "If the phone is stuck in Recovery mode (cable screen), it needs to be brought "
+                       "back. Do it now?\n\nLater this is available via the \u00abExit Recovery\u00bb button.")):
+                self.do_exit_recovery()
 
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
+        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
         ease_bar(self.prog_bar, ev.overall)
         target = ev.overall * 100
         ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
@@ -2373,6 +2934,7 @@ class FirmwarePage(ctk.CTkFrame):
         # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
         if ev.step_name != getattr(self, "_last_step", None):
             self._last_step = ev.step_name
+            self.prog_jelly.bump(0.6)   # новый этап — рывок поэнергичнее
             box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
             tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
                   done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
@@ -2556,7 +3118,7 @@ class ModelMultiPicker(ctk.CTkToplevel):
         self.add_btn.grid(row=0, column=1)
 
         self._show_mode(self.MODE_MODELS)
-        self.after(50, self.grab_set)
+        setup_dialog(self, master, on_enter=self._confirm_if_ready)
         self.after(150, self._load_tile_versions)
 
     # ---------- переключение режимов ----------
@@ -2790,6 +3352,14 @@ class ModelMultiPicker(ctk.CTkToplevel):
         self.sel_lbl.configure(text=text)
         self.add_btn.configure(state="disabled" if not n else "normal")
 
+    def _confirm_if_ready(self) -> None:
+        # Enter подтверждает, только когда есть выбор (кнопка активна)
+        try:
+            if str(self.add_btn.cget("state")) != "disabled":
+                self._confirm()
+        except tk.TclError:
+            pass
+
     def _confirm(self) -> None:
         if self.mode == self.MODE_MODELS:
             idents = list(self.selected)
@@ -2891,23 +3461,29 @@ class DownloadCenter(ctk.CTkToplevel):
         self.dl_btn.grid(row=0, column=1, padx=(8, 0))
 
         self.prog = Card(self)
-        self.prog.grid_columnconfigure(0, weight=1)
+        self.prog.grid_columnconfigure(1, weight=1)
+        dlbox = ctk.CTkFrame(self.prog, width=50, height=50, corner_radius=13, fg_color=ACCENT_SOFT)
+        dlbox.grid(row=0, column=0, rowspan=4, padx=(14, 2), pady=12)
+        dlbox.grid_propagate(False)
+        # медуза-маскот: плавает во время загрузки, ускоряется на прогрессе
+        self.dl_jelly = JellyfishVisual(dlbox, size=44, color=ACCENT, bg=ACCENT_SOFT)
+        self.dl_jelly.place(relx=0.5, rely=0.5, anchor="center")
         self.prog_title = ctk.CTkLabel(self.prog, text="", font=font(13, True), text_color=TEXT, anchor="w")
-        self.prog_title.grid(row=0, column=0, sticky="w", padx=16, pady=(12, 0))
+        self.prog_title.grid(row=0, column=1, sticky="sw", padx=(2, 16), pady=(12, 0))
         self.prog_pct = ctk.CTkLabel(self.prog, text="", font=font(18, True), text_color=ACCENT)
-        self.prog_pct.grid(row=0, column=1, rowspan=2, padx=16)
+        self.prog_pct.grid(row=0, column=2, rowspan=2, padx=16)
         self.prog_sub = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.prog_sub.grid(row=1, column=0, sticky="w", padx=16)
+        self.prog_sub.grid(row=1, column=1, sticky="nw", padx=(2, 16))
         self.prog_bar = ctk.CTkProgressBar(self.prog, height=8, corner_radius=4, progress_color=ACCENT)
-        self.prog_bar.grid(row=2, column=0, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
+        self.prog_bar.grid(row=2, column=1, columnspan=2, sticky="ew", padx=16, pady=(8, 4))
         self.overall = ctk.CTkLabel(self.prog, text="", font=font(11), text_color=MUTED, anchor="w")
-        self.overall.grid(row=3, column=0, sticky="w", padx=16)
+        self.overall.grid(row=3, column=1, sticky="w", padx=16)
         self.cancel_btn = link_button(self.prog, tr("Отмена", "Cancel"), self.request_cancel)
-        self.cancel_btn.grid(row=3, column=1, sticky="e", padx=16, pady=(0, 10))
+        self.cancel_btn.grid(row=3, column=2, sticky="e", padx=16, pady=(0, 10))
 
         self._set_folder_label()
         self.update_summary()
-        self.after(50, self.grab_set)
+        setup_dialog(self, app, on_escape=self._esc_close)
         self.after(120, self.load_model)
 
     # ---- служебное ----
@@ -3130,7 +3706,14 @@ class DownloadCenter(ctk.CTkToplevel):
         self.cancel_requested = True
         self.prog_title.configure(text=tr("Останавливаем…", "Stopping…"))
 
-    def set_busy(self, busy: bool) -> None:
+    def _esc_close(self) -> None:
+        # во время загрузки Esc не закрывает окно резко, а останавливает загрузку
+        if self.busy:
+            self.request_cancel()
+        else:
+            self.destroy()
+
+    def set_busy(self, busy: bool, outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.model_menu.configure(state="disabled" if busy else "normal")
@@ -3139,8 +3722,42 @@ class DownloadCenter(ctk.CTkToplevel):
         if busy:
             self.prog.grid(row=4, column=0, sticky="ew", padx=20, pady=(0, 16))
             reveal(self.prog, 0, 16)
+            self.dl_jelly.start()
+        elif outcome == "ok":
+            self.prog_bar.set(1.0)
+            self.dl_jelly.celebrate()
+            self.after(4500, self._hide_prog)
+        elif outcome == "bad":
+            self.dl_jelly.droop()
+            self.after(5000, self._hide_prog)
         else:
+            self.dl_jelly.stop()
             self.prog.grid_remove()
+
+    def _hide_prog(self) -> None:
+        if self.busy:
+            return
+        self.dl_jelly.stop()
+        self.dl_jelly.reset_mood()
+        self.prog.grid_remove()
+
+    def _byte_rate(self, what: str, done: int) -> float:
+        """Сглаженная скорость (байт/с); таймер сбрасывается на новом этапе/файле."""
+        now = time.perf_counter()
+        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
+            self._db_what = what
+            self._db_rate = 0.0
+            self._db_lt = now
+            self._db_lb = done
+        self._db_done = done
+        dt = now - getattr(self, "_db_lt", now)
+        if dt >= 0.4:
+            inst = (done - getattr(self, "_db_lb", done)) / dt
+            prev = getattr(self, "_db_rate", 0.0)
+            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+            self._db_lt = now
+            self._db_lb = done
+        return getattr(self, "_db_rate", 0.0)
 
     def download_selected(self) -> None:
         if self.busy or not self.selected:
@@ -3172,9 +3789,14 @@ class DownloadCenter(ctk.CTkToplevel):
             def cb(done, total):
                 if total:
                     ui(self.prog_bar.set, done / total)
+                    ui(self.dl_jelly.bump, 0.06)
                     ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
-                    ui(self.prog_sub.configure,
-                       {"text": f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"})
+                    sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
+                    rate = self._byte_rate(what, done)
+                    if rate > 0:
+                        sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
+                        sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
+                    ui(self.prog_sub.configure, {"text": sub})
             return cb
 
         def work():
@@ -3186,6 +3808,7 @@ class DownloadCenter(ctk.CTkToplevel):
                     f"iOS {fw.version} · {model_name(fw.identifier)}",
                     f"iOS {fw.version} · {model_name(fw.identifier)}")})
                 ui(self.overall.configure, {"text": tr(f"Файл {idx} из {n}", f"File {idx} of {n}")})
+                ui(self.dl_jelly.bump, 0.5)
                 ui(self.prog_bar.set, 0)
                 dest = dest_dir / fw.file_name
                 if dest.exists():
@@ -3210,7 +3833,8 @@ class DownloadCenter(ctk.CTkToplevel):
 
         def done(res):
             ok, failed = res
-            self.set_busy(False)
+            outcome = "bad" if failed else ("ok" if ok else "")
+            self.set_busy(False, outcome=outcome)
             for fw in ok:
                 self.selected.pop((fw.identifier, fw.build), None)
             self.app.fw_page.scan()
@@ -3226,7 +3850,7 @@ class DownloadCenter(ctk.CTkToplevel):
             messagebox.showinfo(tr("Загрузка прошивок", "Firmware downloads"), msg)
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Загрузка прошивок", "Firmware downloads"), str(e))
 
         self.bg.run(work, done, fail)
@@ -3817,8 +4441,16 @@ class MultiPage(ctk.CTkFrame):
         bar = ctk.CTkFrame(self, fg_color="transparent")
         bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(0, weight=1)
-        ctk.CTkLabel(bar, text=tr("Несколько телефонов сразу", "Several phones at once"), font=font(15, True),
-                     text_color=TEXT).grid(row=0, column=0, sticky="w")
+        titlebox = ctk.CTkFrame(bar, fg_color="transparent")
+        titlebox.grid(row=0, column=0, sticky="w")
+        mjbox = ctk.CTkFrame(titlebox, width=34, height=34, corner_radius=9, fg_color=ACCENT_SOFT)
+        mjbox.grid(row=0, column=0, padx=(0, 8))
+        mjbox.grid_propagate(False)
+        # медуза-маскот: плавает, пока идёт прошивка/докачка нескольких телефонов
+        self.multi_jelly = JellyfishVisual(mjbox, size=30, color=ACCENT, bg=ACCENT_SOFT)
+        self.multi_jelly.place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkLabel(titlebox, text=tr("Несколько телефонов сразу", "Several phones at once"), font=font(15, True),
+                     text_color=TEXT).grid(row=0, column=1, sticky="w")
         self.toggle_btn = link_button(bar, tr("Снять все", "Unselect all"), self.toggle_all)
         self.toggle_btn.grid(row=0, column=1, padx=(8, 4))
         ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11), text_color=MUTED).grid(
@@ -4143,7 +4775,7 @@ class MultiPage(ctk.CTkFrame):
         def done(res):
             ok, failed = res
             self.app.fw_page.scan()
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad" if failed else ("ok" if ok else ""))
             self.show_devices(self.devices)   # пересобрать строки — у телефонов появилась прошивка
             msg = tr(f"Скачано прошивок: {len(ok)}.", f"Firmware downloaded: {len(ok)}.")
             if failed:
@@ -4155,7 +4787,7 @@ class MultiPage(ctk.CTkFrame):
             messagebox.showinfo(tr("Докачать прошивки", "Get firmware"), msg)
 
         def fail(e):
-            self.set_busy(False)
+            self.set_busy(False, outcome="bad")
             messagebox.showerror(tr("Докачать прошивки", "Get firmware"), str(e))
 
         self.bg.run(work, done, fail)
@@ -4169,7 +4801,13 @@ class MultiPage(ctk.CTkFrame):
                                   "Abort? Phones where writing has already started will stay in Recovery.")):
             self.cancel_requested = True
 
-    def set_busy(self, busy: bool) -> None:
+    def _rest_jelly(self) -> None:
+        if self.busy:
+            return
+        self.multi_jelly.stop()
+        self.multi_jelly.reset_mood()
+
+    def set_busy(self, busy: bool, outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
         self.flash_btn.configure(state="disabled" if busy else "normal")
@@ -4178,11 +4816,20 @@ class MultiPage(ctk.CTkFrame):
         for r in self.rows.values():
             r.set_enabled(not busy)
         if busy:
+            self.multi_jelly.start()
             self.cancel_btn.grid()
         else:
             self.dl_mode = False
             self.cancel_btn.grid_remove()
             self.update_info()
+            if outcome == "ok":
+                self.multi_jelly.celebrate()
+                self.after(4500, self._rest_jelly)
+            elif outcome == "bad":
+                self.multi_jelly.droop()
+                self.after(5000, self._rest_jelly)
+            else:
+                self.multi_jelly.stop()
 
     def flash(self) -> None:
         if self.busy:
@@ -4243,21 +4890,26 @@ class MultiPage(ctk.CTkFrame):
                             should_cancel=lambda: self.cancel_requested)
 
         def done(_):
-            self.set_busy(False)
             ok = sum(1 for r in self.rows.values() if "✓" in r.badge.cget("text"))
+            self.set_busy(False, outcome="ok" if ok >= total else "bad")
             self.app.notify_done(tr("Пакетная прошивка завершена", "Batch flashing complete"),
                                  tr(f"Успешно: {ok} из {total}.", f"Succeeded: {ok} of {total}."))
             messagebox.showinfo(tr("Готово", "Done"),
                                 tr(f"Прошивка завершена. Успешно: {ok} из {total}.",
                                    f"Flashing complete. Succeeded: {ok} of {total}."))
 
-        self.bg.run(work, done, lambda e: (self.set_busy(False),
+        self.bg.run(work, done, lambda e: (self.set_busy(False, outcome="bad"),
                                            messagebox.showerror(tr("Ошибка", "Error"), str(e))))
 
     def _event(self, ecid, kind, data) -> None:
         row = self.rows.get(ecid)
         if row:
             row.on(kind, data)
+        # медуза оживляется от активности телефонов
+        if kind == "progress":
+            self.multi_jelly.bump(0.05)
+        elif kind in ("step", "done"):
+            self.multi_jelly.bump(0.5)
         if kind in ("done", "error", "skip"):
             pl = getattr(self, "_batch_plans", {}).pop(ecid, None)
             if pl:
@@ -4336,7 +4988,11 @@ class FlashPage(ctk.CTkFrame):
         self.show_mode(self.SINGLE)
 
     def _switch(self, value: str) -> None:
-        self.show_mode(self.MULTI if value == self._many else self.SINGLE)
+        which = self.MULTI if value == self._many else self.SINGLE
+        self.show_mode(which)
+        # направленный слайд: «Несколько» въезжает справа, «Один» — слева
+        page = self.app.multi_page if which == self.MULTI else self.app.fw_page
+        self.app._animate_page_in(page, 1 if which == self.MULTI else -1)
 
     def show_mode(self, which: str) -> None:
         self.current = which
@@ -4714,9 +5370,11 @@ class HistoryPage(ctk.CTkFrame):
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text=tr("Журнал прошивок", "Flashing log"),
                      font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
-        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=1, padx=(0, 4))
+        link_button(bar, tr("Сохранить для поддержки", "Save for support"),
+                    self._save_report).grid(row=0, column=1, padx=(0, 10))
+        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=2, padx=(0, 4))
         self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
-        self.clear_btn.grid(row=0, column=2)
+        self.clear_btn.grid(row=0, column=3)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew")
@@ -4736,6 +5394,64 @@ class HistoryPage(ctk.CTkFrame):
                 subprocess.Popen(["xdg-open", str(p)])
         except OSError as e:
             messagebox.showerror(tr("Журнал", "Log"), str(e))
+
+    def _build_report(self) -> str:
+        """Диагностический отчёт для поддержки: версия, система, инструменты,
+        устройство, журнал прошивок и подробный лог последней прошивки."""
+        L: list[str] = []
+        L.append(f"iFlasher {__version__}")
+        L.append(f"OS: {platform.platform()}")
+        L.append(f"Python: {platform.python_version()} ({sys.platform})")
+        L.append("")
+        L.append("== Инструменты / Tools ==")
+        for t in ("idevicerestore", "irecovery"):
+            L.append(f"{t}: {find_tool(t) or '— не найден / not found'}")
+        L.append("")
+        L.append("== Устройство / Device ==")
+        d = getattr(self.app, "device", None)
+        if d:
+            for k in ("product_type", "ios_version", "build", "mode", "ecid",
+                      "serial", "model_number", "region", "battery_level", "activation"):
+                v = getattr(d, k, None)
+                if v not in (None, ""):
+                    L.append(f"{k}: {v}")
+        else:
+            L.append(tr("нет подключённого устройства", "no device connected"))
+        L.append("")
+        L.append("== Журнал прошивок / Flashing log ==")
+        try:
+            if history.HISTORY.exists():
+                L.append(history.HISTORY.read_text(encoding="utf-8", errors="replace").strip())
+            else:
+                L.append(tr("пусто", "empty"))
+        except OSError as e:
+            L.append(f"(не удалось прочитать: {e})")
+        L.append("")
+        L.append("== Подробный лог прошивки / Flash output ==")
+        try:
+            fw_log = self.app.fw_page.log.get("1.0", "end").strip()
+            L.append(fw_log or tr("пусто", "empty"))
+        except (AttributeError, tk.TclError):
+            L.append(tr("недоступно", "unavailable"))
+        return "\n".join(L) + "\n"
+
+    def _save_report(self) -> None:
+        from datetime import datetime
+        default = f"iflasher-report-{datetime.now():%Y%m%d-%H%M}.txt"
+        path = filedialog.asksaveasfilename(
+            title=tr("Сохранить отчёт для поддержки", "Save support report"),
+            defaultextension=".txt", initialfile=default,
+            filetypes=[("Text", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(self._build_report(), encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror(tr("Отчёт", "Report"), str(e))
+            return
+        messagebox.showinfo(tr("Отчёт сохранён", "Report saved"),
+                            tr(f"Отчёт сохранён:\n{path}\n\nПрикрепите этот файл к сообщению в поддержку.",
+                               f"Report saved:\n{path}\n\nAttach this file to your support message."))
 
     def _clear(self) -> None:
         if not messagebox.askyesno(tr("Очистить журнал", "Clear log"),
@@ -4841,6 +5557,9 @@ class App(ctk.CTk):
         self._focused = True
         self.bind("<FocusIn>", self._on_focus_in, add="+")
         self.bind("<FocusOut>", self._on_focus_out, add="+")
+        # пауза анимаций, когда окно свёрнуто — не грузим слабый ПК вхолостую
+        self.bind("<Unmap>", self._on_window_state, add="+")
+        self.bind("<Map>", self._on_window_state, add="+")
         # macOS: чиним прокрутку трекпадом/колёсиком в CTkScrollableFrame.
         # Биндим ДО build_ui, чтобы наш обработчик в теге "all" шёл первым и
         # перехватывал событие раньше штатного (у которого мелкая дельта
@@ -4858,6 +5577,14 @@ class App(ctk.CTk):
     def _on_focus_out(self, _e=None) -> None:
         if _e is None or _e.widget is self:
             self._focused = False
+
+    def _on_window_state(self, _e=None) -> None:
+        if _e is not None and _e.widget is not self:
+            return
+        try:
+            set_anim_paused(self.wm_state() in ("iconic", "withdrawn"))
+        except tk.TclError:
+            pass
 
     def _mac_wheel(self, event) -> Optional[str]:
         """macOS: прокрутка колёсиком/трекпадом в CTkScrollableFrame.
@@ -5061,19 +5788,20 @@ class App(ctk.CTk):
         self.build_ui()
 
     def show_page(self, key: str) -> None:
+        prev = getattr(self, "current_page", None)
         # «multi» приходит с плитки на главной — открываем вкладку «Прошивка» в режиме партии
         if key == "multi":
             self.current_page = "fw"
             self.flash_page.tkraise()
             self.flash_page.show_mode(FlashPage.MULTI)
-            self._animate_page_in(self.flash_page)
+            self._animate_page_in(self.flash_page, self._nav_dir(prev, "fw"))
             for k, b in self.nav.items():
                 b.set_active(k == "fw")
             return
         self.current_page = key
         page = self.pages[key]
         page.tkraise()
-        self._animate_page_in(page)
+        self._animate_page_in(page, self._nav_dir(prev, key))
         if key == "fw":
             self.flash_page.on_show()
         elif key == "settings":
@@ -5083,13 +5811,26 @@ class App(ctk.CTk):
         for k, b in self.nav.items():
             b.set_active(k == key)
 
-    def _animate_page_in(self, page) -> None:
-        """Лёгкое «оседание» страницы при переключении вкладки (подъём на место)."""
-        if getattr(self, "_reduce_motion", False):
+    def _nav_dir(self, prev, key) -> int:
+        """Направление перехода по порядку вкладок: +1 вправо, -1 влево, 0 — неизвестно."""
+        if prev not in TAB_KEYS or key not in TAB_KEYS or prev == key:
+            return 0
+        return 1 if TAB_KEYS.index(key) > TAB_KEYS.index(prev) else -1
+
+    def _animate_page_in(self, page, direction: int = 0) -> None:
+        """Направленный «въезд» страницы: лёгкий слайд в сторону перехода + оседание."""
+        if getattr(self, "_reduce_motion", False) or REDUCE_MOTION:
+            try:
+                page.grid_configure(padx=0, pady=0)
+            except tk.TclError:
+                pass
             return
-        drop = 14
+        off = 34 * (direction if direction else 1)   # неизвестно → мягко справа
+        start_l = off if off > 0 else 0              # вход справа → старт сдвинут вправо
+        start_r = -off if off < 0 else 0             # вход слева → старт сдвинут влево
+        drop = 8
         try:
-            page.grid_configure(pady=(drop, 0))
+            page.grid_configure(padx=(start_l, start_r), pady=(drop, 0))
         except tk.TclError:
             return
         page._anim_tok = tok = object()
@@ -5098,11 +5839,12 @@ class App(ctk.CTk):
             if getattr(page, "_anim_tok", None) is not tok:
                 return  # перехвачено более свежим переключением
             try:
-                page.grid_configure(pady=(round(drop * (1 - p)), 0))
+                page.grid_configure(padx=(round(start_l * (1 - p)), round(start_r * (1 - p))),
+                                    pady=(round(drop * (1 - p)), 0))
             except tk.TclError:
                 pass
 
-        tween(page, 170, apply)
+        tween(page, 210, apply)
 
     def _set_window_icon(self) -> None:
         """Иконка окна/панели задач из фирменного набора (без PIL — Tk читает PNG)."""
