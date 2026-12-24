@@ -1341,8 +1341,10 @@ class TabButton(ctk.CTkFrame):
 
     def set_active(self, on: bool) -> None:
         self.active = on
+        # активная — белая плашка с тонкой АКЦЕНТНОЙ рамкой (ярче прежней бледной),
+        # чётко «выбранная» и в фирменном цвете
         self.configure(fg_color=CARD if on else "transparent",
-                       border_width=1 if on else 0, border_color=BORDER)
+                       border_width=1 if on else 0, border_color=ACCENT)
         self.lbl.configure(text_color=ACCENT if on else MUTED)
         self.ic.set_tone("accent" if on else "muted")
         self.ic.set_bg(CARD if on else self.base_bg)
@@ -1350,8 +1352,11 @@ class TabButton(ctk.CTkFrame):
     def _hover(self, on: bool) -> None:
         if self.active:
             return
+        # наведение даёт мягкую подсветку плашки — вкладка ощущается нажимаемой
+        self.configure(fg_color=HOVER if on else "transparent")
         self.lbl.configure(text_color=TEXT if on else MUTED)
         self.ic.set_tone("text" if on else "muted")
+        self.ic.set_bg(HOVER if on else self.base_bg)
 
 
 class Tooltip:
