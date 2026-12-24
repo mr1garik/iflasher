@@ -54,7 +54,7 @@ from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares
                               exit_recovery, find_tool, is_cached, list_devices, preflight, run_flash,
                               run_flash_plans)
 from iflasher.storage import human_size, library_warnings
-from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
+from iflasher.update import (ISSUES_NEW, RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
                              install_update)
 
 CONFIG = Path.home() / ".iflasher.json"
@@ -5638,10 +5638,11 @@ class HistoryPage(ctk.CTkFrame):
                      font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
         link_button(bar, tr("Журнал ошибок", "Error log"),
                     self._open_errlog).grid(row=0, column=1, padx=(0, 10))
-        link_button(bar, tr("Сохранить для поддержки", "Save for support"),
+        link_button(bar, tr("Сохранить в файл", "Save to file"),
                     self._save_report).grid(row=0, column=2, padx=(0, 10))
-        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=3, padx=(0, 4))
-        self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
+        primary_button(bar, tr("Отправить разработчику", "Send to developer"),
+                       self._send_to_dev, width=185).grid(row=0, column=3, padx=(0, 8))
+        self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=100)
         self.clear_btn.grid(row=0, column=4)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
@@ -5739,6 +5740,48 @@ class HistoryPage(ctk.CTkFrame):
         messagebox.showinfo(tr("Отчёт сохранён", "Report saved"),
                             tr(f"Отчёт сохранён:\n{path}\n\nПрикрепите этот файл к сообщению в поддержку.",
                                f"Report saved:\n{path}\n\nAttach this file to your support message."))
+
+    def _send_to_dev(self) -> None:
+        """Отправить ошибки разработчику: копируем отчёт в буфер и открываем
+        заранее заполненную страницу нового issue на GitHub проекта."""
+        from urllib.parse import urlencode
+        report = self._build_report()
+        # копируем полный отчёт в буфер обмена — его вставят в issue или письмо
+        copied = False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(report)
+            self.update_idletasks()
+            copied = True
+        except tk.TclError:
+            copied = False
+        title = f"iFlasher {__version__}: "
+        body = tr(
+            "**Что произошло:**\n(опишите, что делали и что пошло не так)\n\n"
+            f"**Версия:** {__version__}\n**Система:** {platform.platform()}\n\n"
+            "**Отчёт:** вставьте его сюда (Ctrl+V / ⌘V) — он уже скопирован в буфер обмена, "
+            "или приложите файл, сохранённый кнопкой «Сохранить в файл».",
+            "**What happened:**\n(describe what you did and what went wrong)\n\n"
+            f"**Version:** {__version__}\n**System:** {platform.platform()}\n\n"
+            "**Report:** paste it here (Ctrl+V / ⌘V) — it's already copied to the clipboard, "
+            "or attach the file saved with the “Save to file” button.")
+        url = ISSUES_NEW + "?" + urlencode({"title": title, "body": body})
+        if len(url) > 7500:   # на всякий случай — не раздуваем ссылку
+            url = ISSUES_NEW
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+        messagebox.showinfo(
+            tr("Отправить разработчику", "Send to developer"),
+            tr(("Отчёт " + ("скопирован в буфер обмена. " if copied else "")) +
+               "Откроется страница GitHub — вставьте отчёт в описание (Ctrl+V) и нажмите "
+               "«Submit new issue».\n\nНужен бесплатный аккаунт GitHub. Если его нет — "
+               "нажмите «Сохранить в файл» и пришлите файл разработчику.",
+               ("The report " + ("is copied to the clipboard. " if copied else "")) +
+               "A GitHub page will open — paste the report into the description (Ctrl+V) and "
+               "press “Submit new issue”.\n\nA free GitHub account is required. If you don't have "
+               "one — press “Save to file” and send the file to the developer."))
 
     def _clear(self) -> None:
         if not messagebox.askyesno(tr("Очистить журнал", "Clear log"),
