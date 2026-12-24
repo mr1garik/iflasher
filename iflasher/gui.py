@@ -2279,12 +2279,20 @@ class FirmwarePage(ctk.CTkFrame):
                      anchor="w").grid(row=0, column=1, sticky="w")
         actions = ctk.CTkFrame(add, fg_color="transparent")
         actions.grid(row=0, column=2, padx=(8, 10))
-        primary_button(actions, tr("Выбрать .ipsw", "Choose .ipsw"), self.open_file, width=150).pack(
-            side="left", padx=3)
-        secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=160).pack(
-            side="left", padx=3)
-        secondary_button(actions, tr("Загрузить прошивки…", "Download firmware…"),
-                         self.open_download_center, width=175).pack(side="left", padx=3)
+        b_file = primary_button(actions, tr("Выбрать .ipsw", "Choose .ipsw"), self.open_file, width=150)
+        b_file.pack(side="left", padx=3)
+        Tooltip(b_file, tr("Указать уже скачанный файл .ipsw на компьютере.",
+                           "Point to an .ipsw file already downloaded on the computer."))
+        b_latest = secondary_button(actions, tr("Скачать новейшую", "Download latest"),
+                                    self.download_latest, width=160)
+        b_latest.pack(side="left", padx=3)
+        Tooltip(b_latest, tr("Одной кнопкой скачать самую свежую подписанную iOS для подключённого телефона.",
+                             "One click to download the latest signed iOS for the connected phone."))
+        b_catalog = secondary_button(actions, tr("Каталог загрузок…", "Download catalog…"),
+                                     self.open_download_center, width=175)
+        b_catalog.pack(side="left", padx=3)
+        Tooltip(b_catalog, tr("Выбрать модели и версии и скачать несколько прошивок сразу.",
+                              "Pick models and versions and download several firmwares at once."))
         self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # панель над таблицей
@@ -4567,8 +4575,9 @@ class MultiPage(ctk.CTkFrame):
                      text_color=TEXT).grid(row=0, column=1, sticky="w")
         self.toggle_btn = link_button(bar, tr("Снять все", "Unselect all"), self.toggle_all)
         self.toggle_btn.grid(row=0, column=1, padx=(8, 4))
-        ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11), text_color=MUTED).grid(
-            row=0, column=2, padx=(8, 4))
+        self.parallel_label = ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11),
+                                           text_color=MUTED)
+        self.parallel_label.grid(row=0, column=2, padx=(8, 4))
         self.parallel = ctk.CTkOptionMenu(bar, values=["1", "2", "3", "4"], width=60, font=font(12),
                                           fg_color=CARD, button_color=CARD, text_color=TEXT,
                                           dropdown_fg_color=CARD, dropdown_text_color=TEXT)
@@ -4605,7 +4614,7 @@ class MultiPage(ctk.CTkFrame):
         primary_button(self.empty, tr("Найти телефоны", "Find phones"), self.refresh, width=180).grid(row=4, column=0)
         self.empty.grid_remove()
 
-        act = ctk.CTkFrame(self, fg_color="transparent")
+        self.act_bar = act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(1, weight=1)
         self.fetch_btn = secondary_button(act, tr("Докачать прошивки", "Get firmware"),
@@ -4616,6 +4625,10 @@ class MultiPage(ctk.CTkFrame):
         self.cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.request_cancel)
         self.cancel_btn.grid(row=4, column=0, sticky="e", pady=(4, 0))
         self.cancel_btn.grid_remove()
+        # по умолчанию телефонов нет — показываем пустое состояние без лишних контролов
+        self.list.grid_remove()
+        self.empty.grid()
+        self._show_phone_controls(False)
 
     def on_show(self) -> None:
         if not self.devices and not self.busy:
@@ -4702,9 +4715,11 @@ class MultiPage(ctk.CTkFrame):
         if not devs and not self.busy:
             self.list.grid_remove()
             self.empty.grid()
+            self._show_phone_controls(False)
         else:
             self.empty.grid_remove()
             self.list.grid()
+            self._show_phone_controls(True)
         for i, d in enumerate(devs):
             fits = for_device(pool, d.product_type) if d.product_type else list(pool)
             row = MultiRow(self.list, d, fits, on_change=self.update_info)
@@ -4712,6 +4727,20 @@ class MultiPage(ctk.CTkFrame):
             if d.ecid:
                 self.rows[d.ecid] = row
         self.update_info()
+
+    def _show_phone_controls(self, on: bool) -> None:
+        """Пока телефонов нет — прячем контролы, которым нужны телефоны
+        (выбор, «одновременно», «Найти телефоны» сверху и нижнюю панель).
+        Ищет телефоны одна кнопка в центре пустого состояния — без дубля."""
+        for w in (getattr(self, "toggle_btn", None), getattr(self, "parallel_label", None),
+                  getattr(self, "parallel", None), getattr(self, "find_btn", None),
+                  getattr(self, "act_bar", None)):
+            if w is None:
+                continue
+            try:
+                w.grid() if on else w.grid_remove()
+            except tk.TclError:
+                pass
 
     def _selected_count(self) -> int:
         return sum(1 for r in self.rows.values() if r.active())
