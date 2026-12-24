@@ -2240,11 +2240,11 @@ class DevicePage(ctk.CTkFrame):
 
 # ---------- страница «Прошивка» (таблица) ----------
 
-TABLE_COL_WIDTHS = [90, 90, 80, 0, 170]
+TABLE_COL_WIDTHS = [26, 90, 90, 80, 0, 170]
 
 
 def _col_titles() -> list[str]:
-    return [tr("Версия", "Version"), tr("Сборка", "Build"), tr("Размер", "Size"),
+    return ["", tr("Версия", "Version"), tr("Сборка", "Build"), tr("Размер", "Size"),
             tr("Модели", "Models"), tr("Статус", "Status")]
 
 
@@ -2263,53 +2263,28 @@ class FirmwarePage(ctk.CTkFrame):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        # компактная полоска «Добавить прошивку» — иконка + заголовок + кнопки
-        add = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=12, border_width=1, border_color=BORDER)
-        add.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        add.grid_columnconfigure(1, weight=1)
-        badge = ctk.CTkFrame(add, width=34, height=34, corner_radius=17, fg_color=ACCENT)
-        badge.grid(row=0, column=0, padx=(12, 10), pady=10)
-        badge.grid_propagate(False)
-        ctk.CTkLabel(badge, text="+", font=font(20, True), text_color=ACCENT_TEXT).place(
-            relx=0.5, rely=0.45, anchor="center")
-        title = tr("Добавить прошивку", "Add firmware")
-        if getattr(app, "_dnd_ok", False):
-            title += tr("  ·  или перетащите .ipsw сюда", "  ·  or drop an .ipsw here")
-        ctk.CTkLabel(add, text=title, font=font(14, True), text_color=TEXT,
-                     anchor="w").grid(row=0, column=1, sticky="w")
-        actions = ctk.CTkFrame(add, fg_color="transparent")
-        actions.grid(row=0, column=2, padx=(8, 10))
-        b_file = primary_button(actions, tr("Выбрать .ipsw", "Choose .ipsw"), self.open_file, width=150)
-        b_file.pack(side="left", padx=3)
-        Tooltip(b_file, tr("Указать уже скачанный файл .ipsw на компьютере.",
-                           "Point to an .ipsw file already downloaded on the computer."))
-        b_latest = secondary_button(actions, tr("Скачать новейшую", "Download latest"),
-                                    self.download_latest, width=160)
-        b_latest.pack(side="left", padx=3)
-        Tooltip(b_latest, tr("Одной кнопкой скачать самую свежую подписанную iOS для подключённого телефона.",
-                             "One click to download the latest signed iOS for the connected phone."))
-        b_catalog = secondary_button(actions, tr("Каталог загрузок…", "Download catalog…"),
-                                     self.open_download_center, width=175)
-        b_catalog.pack(side="left", padx=3)
-        Tooltip(b_catalog, tr("Выбрать модели и версии и скачать несколько прошивок сразу.",
-                              "Pick models and versions and download several firmwares at once."))
-        self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
-
-        # панель над таблицей
+        # единый тулбар: заголовок · поиск · «Добавить ▾» · папка · обновить
         bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(2, weight=1)
         ctk.CTkLabel(bar, text=tr("Доступные прошивки", "Available firmware"), font=font(15, True),
                      text_color=TEXT).grid(row=0, column=0, sticky="w")
         self.search = ctk.CTkEntry(bar, placeholder_text=tr("Поиск версии…", "Search version…"),
-                                   font=font(12), width=190, height=30, corner_radius=8,
+                                   font=font(12), width=190, height=32, corner_radius=8,
                                    fg_color=CARD, border_color=BORDER)
-        self.search.grid(row=0, column=1, sticky="w", padx=(12, 8))
+        self.search.grid(row=0, column=1, sticky="w", padx=(12, 0))
         self.search.bind("<KeyRelease>", self._on_search)
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
-        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=8)
-        link_button(bar, tr("Папка с прошивками", "Firmware folder"), self.choose_folder).grid(row=0, column=3)
-        link_button(bar, tr("Обновить список", "Refresh list"), self.scan).grid(row=0, column=4)
+        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=10)
+        add_label = tr("＋ Добавить прошивку  ▾", "＋ Add firmware  ▾")
+        self._add_btn = primary_button(bar, add_label, self._open_add_menu, width=210)
+        self._add_btn.grid(row=0, column=3, padx=(0, 10))
+        if getattr(app, "_dnd_ok", False):
+            Tooltip(self._add_btn, tr("Добавить .ipsw — или просто перетащите файл в окно.",
+                                      "Add an .ipsw — or just drag a file into the window."))
+        link_button(bar, tr("Папка", "Folder"), self.choose_folder).grid(row=0, column=4)
+        link_button(bar, tr("Обновить", "Refresh"), self.scan).grid(row=0, column=5)
+        self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # таблица
         table = Card(self)
@@ -2328,36 +2303,33 @@ class FirmwarePage(ctk.CTkFrame):
         self.list.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
         self.list.grid_columnconfigure(0, weight=1)
 
-        # герой-карточка выбранной версии — крупно видно, что именно ставим
-        self.hero = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=14,
+        # нижняя панель: «К установке» (что ставим) + кнопки действий в одной строке
+        self.hero = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14,
                                  border_width=1, border_color=BORDER)
         self.hero.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self.hero.grid_columnconfigure(2, weight=1)
-        hbox = ctk.CTkFrame(self.hero, width=46, height=46, corner_radius=12, fg_color=ACCENT)
-        hbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=14)
+        self.hero.grid_columnconfigure(1, weight=1)
+        hbox = ctk.CTkFrame(self.hero, width=44, height=44, corner_radius=11, fg_color=ACCENT)
+        hbox.grid(row=0, column=0, padx=(14, 12), pady=12)
         hbox.grid_propagate(False)
-        Icon(hbox, "download", 24, "on_accent", bg=ACCENT).place(relx=0.5, rely=0.5, anchor="center")
-        ctk.CTkLabel(self.hero, text=tr("К установке", "To install"), font=font(11, True),
-                     text_color=MUTED, anchor="w").grid(row=0, column=1, columnspan=2, sticky="sw", pady=(14, 0))
-        self.hero_ver = ctk.CTkLabel(self.hero, text="—", font=font(22, True), text_color=ACCENT, anchor="w")
-        self.hero_ver.grid(row=1, column=1, sticky="nw", pady=(0, 14))
-        self.hero_meta = ctk.CTkLabel(self.hero, text="", font=font(12), text_color=MUTED, anchor="w")
-        self.hero_meta.grid(row=1, column=2, sticky="w", padx=(14, 0), pady=(0, 14))
-        self.hero_badges = ctk.CTkFrame(self.hero, fg_color="transparent")
-        self.hero_badges.grid(row=0, column=3, rowspan=2, padx=16)
-
-        # действия
-        act = ctk.CTkFrame(self, fg_color="transparent")
-        act.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        # обе кнопки равной ширины (50/50)
-        act.grid_columnconfigure(0, weight=1, uniform="act")
-        act.grid_columnconfigure(1, weight=1, uniform="act")
-        self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
-                                          lambda: self.flash(Mode.UPDATE))
-        self.update_btn.grid(row=0, column=0, sticky="ew")
-        self.erase_btn = secondary_button(act, tr("Восстановить со сбросом", "Restore with erase"),
-                                          lambda: self.flash(Mode.ERASE), danger=True)
-        self.erase_btn.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        Icon(hbox, "download", 22, "on_accent", bg=ACCENT).place(relx=0.5, rely=0.5, anchor="center")
+        info = ctk.CTkFrame(self.hero, fg_color="transparent")
+        info.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(info, text=tr("К установке", "To install"), font=font(10, True),
+                     text_color=MUTED, anchor="w").pack(anchor="w")
+        line = ctk.CTkFrame(info, fg_color="transparent")
+        line.pack(anchor="w", pady=(1, 0))
+        self.hero_line = ctk.CTkLabel(line, text="—", font=font(13, True), text_color=TEXT, anchor="w")
+        self.hero_line.pack(side="left")
+        self.hero_badges = ctk.CTkFrame(line, fg_color="transparent")
+        self.hero_badges.pack(side="left", padx=(8, 0))
+        btns = ctk.CTkFrame(self.hero, fg_color="transparent")
+        btns.grid(row=0, column=2, padx=12, pady=10)
+        self.update_btn = primary_button(btns, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
+                                         lambda: self.flash(Mode.UPDATE), width=300)
+        self.update_btn.pack(side="left", padx=(0, 8))
+        self.erase_btn = secondary_button(btns, tr("Восстановить со сбросом", "Restore with erase"),
+                                          lambda: self.flash(Mode.ERASE), danger=True, width=210)
+        self.erase_btn.pack(side="left")
         row2 = ctk.CTkFrame(self, fg_color="transparent")
         row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
@@ -2418,6 +2390,24 @@ class FirmwarePage(ctk.CTkFrame):
             self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"))
         else:
             self.folder_lbl.configure(text=folder if len(folder) <= 42 else "…" + folder[-41:])
+
+    def _open_add_menu(self) -> None:
+        """Выпадающее меню кнопки «＋ Добавить прошивку ▾»."""
+        def c(col):
+            i = 0 if ctk.get_appearance_mode() == "Light" else 1
+            return col[i] if isinstance(col, (list, tuple)) else col
+        m = tk.Menu(self, tearoff=0, bd=0, relief="flat",
+                    bg=c(CARD), fg=c(TEXT), activebackground=c(ACCENT), activeforeground=c(ACCENT_TEXT))
+        m.add_command(label=tr("  Выбрать файл .ipsw…", "  Choose .ipsw file…"), command=self.open_file)
+        m.add_command(label=tr("  Скачать новейшую для телефона", "  Download latest for phone"),
+                      command=self.download_latest)
+        m.add_separator()
+        m.add_command(label=tr("  Каталог загрузок…", "  Download catalog…"), command=self.open_download_center)
+        b = self._add_btn
+        try:
+            m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 2)
+        finally:
+            m.grab_release()
 
     def show_banner(self, text: str) -> None:
         if text:
@@ -2666,21 +2656,29 @@ class FirmwarePage(ctk.CTkFrame):
         row.fw = fw  # type: ignore[attr-defined]
         models = sorted({model_name(t) for t in fw.product_types})
         models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
-        cells = [f"iOS {fw.version}", fw.build, human_size(fw.size), models_text, ""]
+        cells = ["", f"iOS {fw.version}", fw.build, human_size(fw.size), models_text, ""]
         for i, (text, w) in enumerate(zip(cells, TABLE_COL_WIDTHS)):
             row.grid_columnconfigure(i, weight=1 if w == 0 else 0, minsize=w)
-            if i == 4:
+            if i == 0:
+                dot = ctk.CTkFrame(row, width=16, height=16, corner_radius=8, fg_color="transparent",
+                                   border_width=2, border_color=BORDER)
+                dot.grid(row=0, column=0, padx=(10, 0), pady=12)
+                dot.grid_propagate(False)
+                chk = ctk.CTkLabel(dot, text="", font=font(10, True), text_color=ACCENT_TEXT)
+                chk.place(relx=0.5, rely=0.5, anchor="center")
+                row._dot, row._chk = dot, chk  # type: ignore[attr-defined]
+            elif i == 5:
                 status = ctk.CTkFrame(row, fg_color="transparent")
-                status.grid(row=0, column=4, sticky="w", padx=8)
+                status.grid(row=0, column=5, sticky="w", padx=8)
                 if is_cached(fw):
                     Badge(status, "⚡", "ok").pack(side="left", padx=1)
                 if newest:
                     Badge(status, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=1)
                 if signed is None:
-                    b = Badge(status, tr("подпись: не проверена", "signature: unknown"), "info")
-                    b.pack(side="left", padx=1)
-                    Tooltip(b, tr("Подпись Apple станет известна после «Обновить список» или подключения iPhone.",
-                                  "Apple signing status becomes known after “Refresh list” or connecting the iPhone."))
+                    d = ctk.CTkLabel(status, text="—", font=font(12), text_color=MUTED)
+                    d.pack(side="left", padx=3)
+                    Tooltip(d, tr("Подпись не проверена — нажмите «Обновить» или подключите iPhone.",
+                                  "Signing not checked — press “Refresh” or connect the iPhone."))
                 elif signed:
                     b = Badge(status, tr("✓ подписывается", "✓ signed"), "ok")
                     b.pack(side="left", padx=1)
@@ -2692,7 +2690,7 @@ class FirmwarePage(ctk.CTkFrame):
                     Tooltip(b, tr("Apple больше не подписывает эту версию — установить нельзя.",
                                   "Apple no longer signs this version — it can't be installed."))
             else:
-                bold = i == 0
+                bold = i == 1
                 ctk.CTkLabel(row, text=text, font=font(12, bold), text_color=TEXT if bold else MUTED,
                              anchor="w").grid(row=0, column=i, sticky="w", padx=10, pady=8)
         for w in [row, *row.winfo_children()]:
@@ -2702,19 +2700,24 @@ class FirmwarePage(ctk.CTkFrame):
     def select_row(self, row: ctk.CTkFrame, fw: IpswInfo) -> None:
         for i, r in enumerate(self.rows):
             base = STRIPE if i % 2 else CARD
-            r.configure(fg_color=ACCENT_SOFT if r is row else base,
-                        border_width=1 if r is row else 0, border_color=ACCENT)
+            on = r is row
+            r.configure(fg_color=ACCENT_SOFT if on else base,
+                        border_width=1 if on else 0, border_color=ACCENT)
+            dot, chk = getattr(r, "_dot", None), getattr(r, "_chk", None)
+            if dot is not None:
+                dot.configure(fg_color=ACCENT if on else "transparent",
+                              border_width=0 if on else 2, border_color=ACCENT if on else BORDER)
+                chk.configure(text="✓" if on else "")
         self.selected = fw
         self._update_hero(fw)
 
     def _update_hero(self, fw: IpswInfo) -> None:
-        self.hero_ver.configure(text=f"iOS {fw.version}")
         models = sorted({model_name(t) for t in fw.product_types})
         models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
-        meta = f"{tr('Сборка', 'Build')} {fw.build}  ·  {human_size(fw.size)}"
+        parts = [f"iOS {fw.version}", fw.build, human_size(fw.size)]
         if models_text:
-            meta += f"  ·  {models_text}"
-        self.hero_meta.configure(text=meta)
+            parts.append(models_text)
+        self.hero_line.configure(text="   ·   ".join(parts))
         for w in self.hero_badges.winfo_children():
             w.destroy()
         signed = self.app.signed
@@ -2724,10 +2727,7 @@ class FirmwarePage(ctk.CTkFrame):
         if fw is getattr(self, "_newest", None):
             Badge(self.hero_badges, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=2)
         if sg is None:
-            b = Badge(self.hero_badges, tr("подпись: не проверена", "signature: unknown"), "info")
-            b.pack(side="left", padx=2)
-            Tooltip(b, tr("Подпись Apple станет известна после «Обновить список» или подключения iPhone.",
-                          "Apple signing status becomes known after “Refresh list” or connecting the iPhone."))
+            pass  # подпись не проверена — не шумим бейджем в нижней панели
         elif sg:
             b = Badge(self.hero_badges, tr("✓ подписывается", "✓ signed"), "ok")
             b.pack(side="left", padx=2)
