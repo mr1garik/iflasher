@@ -5297,26 +5297,73 @@ class SettingsPage(ctk.CTkFrame):
         secondary_button(btns, tr("Журнал ошибок", "Error log"),
                          self._open_errlog, width=170).pack()
 
-        # пилюли готовности
-        pills = ctk.CTkFrame(card, fg_color="transparent")
-        pills.grid(row=2, column=0, columnspan=3, sticky="w", padx=16, pady=(12, 16))
-        has_idr = bool(find_tool("idevicerestore"))
-        has_irec = bool(find_tool("irecovery"))
-        has_folder = bool(self.cfg.get("library"))
-        self._pill(pills, "idevicerestore", "ok" if has_idr else "bad").pack(side="left", padx=(0, 8))
-        self._pill(pills, "irecovery", "ok" if has_irec else "bad").pack(side="left", padx=(0, 8))
-        self._pill(pills, tr("папка прошивок", "firmware folder"),
-                   "ok" if has_folder else "warn").pack(side="left")
+        # пошаговый чек-лист готовности к прошивке
+        ctk.CTkFrame(card, height=2, corner_radius=0, fg_color=DIVIDER).grid(
+            row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=(14, 0))
+        ctk.CTkLabel(card, text=tr("Готовность к прошивке", "Ready to flash"),
+                     font=font(12, True), text_color=MUTED, anchor="w").grid(
+            row=3, column=0, columnspan=3, sticky="w", padx=16, pady=(12, 2))
+        self._steps_box = ctk.CTkFrame(card, fg_color="transparent")
+        self._steps_box.grid(row=4, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 14))
+        self._steps_box.grid_columnconfigure(0, weight=1)
+        self._refresh_checklist()
         return card
 
-    def _pill(self, parent, text: str, kind: str):
-        """Маленькая пилюля-индикатор: цветная точка + подпись."""
-        bg, fg = BADGE.get(kind, BADGE["info"])
-        pill = ctk.CTkFrame(parent, fg_color=bg, corner_radius=10)
-        dot = "✓" if kind == "ok" else ("•" if kind == "warn" else "✕")
-        ctk.CTkLabel(pill, text=f"{dot} {text}", font=font(11, True), text_color=fg,
-                     anchor="w").pack(padx=10, pady=4)
-        return pill
+    def _refresh_checklist(self) -> None:
+        """Перестроить чек-лист готовности (папка → инструменты → телефон)."""
+        box = getattr(self, "_steps_box", None)
+        if box is None:
+            return
+        try:
+            for w in box.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+
+        has_folder = bool(self.cfg.get("library"))
+        has_tools = bool(find_tool("idevicerestore")) and bool(find_tool("irecovery"))
+        has_device = getattr(self.app, "device", None) is not None
+
+        steps = [
+            (tr("Папка для прошивок выбрана", "Firmware folder is set"), has_folder,
+             "" if has_folder else tr("куда скачивать .ipsw", "where .ipsw files go"),
+             tr("Выбрать", "Choose"), self.choose_folder),
+            (tr("Инструменты прошивки найдены", "Flashing tools found"), has_tools,
+             "idevicerestore · irecovery" if has_tools
+             else tr("не найдены в системе", "not found on the system"), None, None),
+            (tr("iPhone подключён по USB", "iPhone connected over USB"), has_device,
+             "" if has_device else tr("подключите кабелем", "plug it in with a cable"),
+             tr("Обновить", "Refresh"), self.app.refresh_device),
+        ]
+        # «текущий» шаг — первый незавершённый, его подсвечиваем
+        current = next((i for i, s in enumerate(steps) if not s[1]), -1)
+        for i, (label, done, hint, act, cmd) in enumerate(steps):
+            self._step_row(box, i, i + 1, label, done, hint, act, cmd, current == i)
+
+    def _step_row(self, parent, idx: int, num: int, label: str, done: bool,
+                  hint: str = "", action: Optional[str] = None,
+                  action_cmd=None, current: bool = False) -> None:
+        fr = ctk.CTkFrame(parent, fg_color=HOVER if current else "transparent", corner_radius=9)
+        fr.grid(row=idx, column=0, sticky="ew", pady=2)
+        fr.grid_columnconfigure(1, weight=1)
+        # кружок с номером/галочкой
+        badge_bg = BADGE["ok"][0] if done else (ACCENT_SOFT if current else BORDER)
+        badge_fg = BADGE["ok"][1] if done else (ACCENT if current else MUTED)
+        dot = ctk.CTkFrame(fr, width=24, height=24, corner_radius=12, fg_color=badge_bg)
+        dot.grid(row=0, column=0, padx=(8, 10), pady=7)
+        dot.grid_propagate(False)
+        ctk.CTkLabel(dot, text="✓" if done else str(num), font=font(12, True),
+                     text_color=badge_fg).place(relx=0.5, rely=0.5, anchor="center")
+        # текст + подсказка
+        txt = ctk.CTkFrame(fr, fg_color="transparent")
+        txt.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(txt, text=label, font=font(12, True),
+                     text_color=TEXT if (done or current) else MUTED, anchor="w").pack(anchor="w")
+        if hint:
+            ctk.CTkLabel(txt, text=hint, font=font(10), text_color=MUTED, anchor="w").pack(anchor="w")
+        # действие (только для незавершённого шага, у которого оно есть)
+        if action and action_cmd and not done:
+            link_button(fr, action, action_cmd).grid(row=0, column=2, sticky="e", padx=(10, 10))
 
     def _open_errlog(self) -> None:
         if not errlog.LOG.exists():
@@ -5419,6 +5466,7 @@ class SettingsPage(ctk.CTkFrame):
             self.cfg["library"] = folder
             save_config(self.cfg)
             self._set_folder_label()
+            self._refresh_checklist()
             # подхватим папку на вкладке «Прошивка», если она уже построена
             fw = getattr(self.app, "fw_page", None)
             if fw is not None and hasattr(fw, "set_folder_label"):
@@ -5444,6 +5492,7 @@ class SettingsPage(ctk.CTkFrame):
 
     def on_show(self) -> None:
         self._set_folder_label()
+        self._refresh_checklist()
         try:
             self.lang_seg.set("EN" if get_lang() == "en" else "RU")
             self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"),
