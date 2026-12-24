@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import platform
 import queue
 import re
 import subprocess
@@ -48,8 +49,8 @@ from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, is_cached,
-                              list_devices, preflight, run_flash, run_flash_plans)
+                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, find_tool,
+                              is_cached, list_devices, preflight, run_flash, run_flash_plans)
 from iflasher.storage import human_size, library_warnings
 from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
                              install_update)
@@ -5239,9 +5240,11 @@ class HistoryPage(ctk.CTkFrame):
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text=tr("Журнал прошивок", "Flashing log"),
                      font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
-        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=1, padx=(0, 4))
+        link_button(bar, tr("Сохранить для поддержки", "Save for support"),
+                    self._save_report).grid(row=0, column=1, padx=(0, 10))
+        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=2, padx=(0, 4))
         self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
-        self.clear_btn.grid(row=0, column=2)
+        self.clear_btn.grid(row=0, column=3)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew")
@@ -5261,6 +5264,64 @@ class HistoryPage(ctk.CTkFrame):
                 subprocess.Popen(["xdg-open", str(p)])
         except OSError as e:
             messagebox.showerror(tr("Журнал", "Log"), str(e))
+
+    def _build_report(self) -> str:
+        """Диагностический отчёт для поддержки: версия, система, инструменты,
+        устройство, журнал прошивок и подробный лог последней прошивки."""
+        L: list[str] = []
+        L.append(f"iFlasher {__version__}")
+        L.append(f"OS: {platform.platform()}")
+        L.append(f"Python: {platform.python_version()} ({sys.platform})")
+        L.append("")
+        L.append("== Инструменты / Tools ==")
+        for t in ("idevicerestore", "irecovery"):
+            L.append(f"{t}: {find_tool(t) or '— не найден / not found'}")
+        L.append("")
+        L.append("== Устройство / Device ==")
+        d = getattr(self.app, "device", None)
+        if d:
+            for k in ("product_type", "ios_version", "build", "mode", "ecid",
+                      "serial", "model_number", "region", "battery_level", "activation"):
+                v = getattr(d, k, None)
+                if v not in (None, ""):
+                    L.append(f"{k}: {v}")
+        else:
+            L.append(tr("нет подключённого устройства", "no device connected"))
+        L.append("")
+        L.append("== Журнал прошивок / Flashing log ==")
+        try:
+            if history.HISTORY.exists():
+                L.append(history.HISTORY.read_text(encoding="utf-8", errors="replace").strip())
+            else:
+                L.append(tr("пусто", "empty"))
+        except OSError as e:
+            L.append(f"(не удалось прочитать: {e})")
+        L.append("")
+        L.append("== Подробный лог прошивки / Flash output ==")
+        try:
+            fw_log = self.app.fw_page.log.get("1.0", "end").strip()
+            L.append(fw_log or tr("пусто", "empty"))
+        except (AttributeError, tk.TclError):
+            L.append(tr("недоступно", "unavailable"))
+        return "\n".join(L) + "\n"
+
+    def _save_report(self) -> None:
+        from datetime import datetime
+        default = f"iflasher-report-{datetime.now():%Y%m%d-%H%M}.txt"
+        path = filedialog.asksaveasfilename(
+            title=tr("Сохранить отчёт для поддержки", "Save support report"),
+            defaultextension=".txt", initialfile=default,
+            filetypes=[("Text", "*.txt"), ("All files", "*.*")])
+        if not path:
+            return
+        try:
+            Path(path).write_text(self._build_report(), encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror(tr("Отчёт", "Report"), str(e))
+            return
+        messagebox.showinfo(tr("Отчёт сохранён", "Report saved"),
+                            tr(f"Отчёт сохранён:\n{path}\n\nПрикрепите этот файл к сообщению в поддержку.",
+                               f"Report saved:\n{path}\n\nAttach this file to your support message."))
 
     def _clear(self) -> None:
         if not messagebox.askyesno(tr("Очистить журнал", "Clear log"),
