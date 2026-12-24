@@ -97,11 +97,13 @@ OTHER_PROJECTS = [
     ("iActivator",
      "Активация и обслуживание iPhone",
      "iPhone activation & servicing",
-     "https://github.com/mr1garik/iActivator"),
+     "https://github.com/mr1garik/iActivator",
+     "proj_iactivator.png"),
     ("iOS Panic Reader",
      "Чтение и разбор panic-логов iOS",
      "Read & decode iOS panic logs",
-     "https://github.com/mr1garik/ios-panic-reader"),
+     "https://github.com/mr1garik/ios-panic-reader",
+     "proj_panicreader.png"),
 ]
 
 
@@ -1323,16 +1325,30 @@ class InfoDialog(ctk.CTkToplevel):
 class ProjectCard(ctk.CTkFrame):
     """Кликабельная карточка проекта: название, подзаголовок и стрелка «открыть»."""
 
-    def __init__(self, master, name: str, subtitle: str, url: str) -> None:
+    def __init__(self, master, name: str, subtitle: str, url: str,
+                 logo: Optional[str] = None) -> None:
         super().__init__(master, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
         self.url = url
         self.grid_columnconfigure(1, weight=1)
-        # квадратный значок-инициал
-        icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT)
-        icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
-        icon.grid_propagate(False)
-        ctk.CTkLabel(icon, text=(name[:1] or "•").upper(), font=font(18, True),
-                     text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46, anchor="center")
+        self._logo_img = None
+        img = None
+        if logo and _HAVE_JELLY_PIL:
+            try:
+                src = _PILImage.open(asset_path(logo)).convert("RGBA")
+                self._logo_img = ctk.CTkImage(light_image=src, dark_image=src, size=(40, 40))
+                img = ctk.CTkLabel(self, text="", image=self._logo_img)
+            except Exception:  # noqa: BLE001
+                img = None
+        if img is not None:
+            # настоящий логотип проекта
+            img.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+        else:
+            # запасной вариант — квадратный значок-инициал
+            icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT)
+            icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+            icon.grid_propagate(False)
+            ctk.CTkLabel(icon, text=(name[:1] or "•").upper(), font=font(18, True),
+                         text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46, anchor="center")
         ctk.CTkLabel(self, text=name, font=font(14, True), text_color=TEXT, anchor="w").grid(
             row=0, column=1, sticky="sw", pady=(12, 0))
         ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w").grid(
@@ -5275,8 +5291,9 @@ class SettingsPage(ctk.CTkFrame):
         cards = ctk.CTkFrame(about, fg_color="transparent")
         cards.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 16))
         cards.grid_columnconfigure(0, weight=1)
-        for i, (name, sub_ru, sub_en, url) in enumerate(OTHER_PROJECTS):
-            ProjectCard(cards, name, tr(sub_ru, sub_en), url).grid(row=i, column=0, sticky="ew", pady=4)
+        for i, (name, sub_ru, sub_en, url, logo) in enumerate(OTHER_PROJECTS):
+            ProjectCard(cards, name, tr(sub_ru, sub_en), url, logo).grid(
+                row=i, column=0, sticky="ew", pady=4)
 
         self._set_folder_label()
 
