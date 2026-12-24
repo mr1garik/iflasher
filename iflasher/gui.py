@@ -2277,7 +2277,7 @@ class FirmwarePage(ctk.CTkFrame):
         self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
         self.folder_lbl.grid(row=0, column=2, sticky="e", padx=10)
         add_label = tr("＋ Добавить прошивку  ▾", "＋ Add firmware  ▾")
-        self._add_btn = primary_button(bar, add_label, self._open_add_menu, width=210)
+        self._add_btn = secondary_button(bar, add_label, self._open_add_menu, width=210)
         self._add_btn.grid(row=0, column=3, padx=(0, 10))
         if getattr(app, "_dnd_ok", False):
             Tooltip(self._add_btn, tr("Добавить .ipsw — или просто перетащите файл в окно.",
@@ -2660,8 +2660,8 @@ class FirmwarePage(ctk.CTkFrame):
         for i, (text, w) in enumerate(zip(cells, TABLE_COL_WIDTHS)):
             row.grid_columnconfigure(i, weight=1 if w == 0 else 0, minsize=w)
             if i == 0:
-                dot = ctk.CTkFrame(row, width=16, height=16, corner_radius=8, fg_color="transparent",
-                                   border_width=2, border_color=BORDER)
+                dot = ctk.CTkFrame(row, width=15, height=15, corner_radius=8, fg_color="transparent",
+                                   border_width=1, border_color=DIVIDER)
                 dot.grid(row=0, column=0, padx=(10, 0), pady=12)
                 dot.grid_propagate(False)
                 chk = ctk.CTkLabel(dot, text="", font=font(10, True), text_color=ACCENT_TEXT)
@@ -2670,8 +2670,6 @@ class FirmwarePage(ctk.CTkFrame):
             elif i == 5:
                 status = ctk.CTkFrame(row, fg_color="transparent")
                 status.grid(row=0, column=5, sticky="w", padx=8)
-                if is_cached(fw):
-                    Badge(status, "⚡", "ok").pack(side="left", padx=1)
                 if newest:
                     Badge(status, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=1)
                 if signed is None:
@@ -2706,7 +2704,7 @@ class FirmwarePage(ctk.CTkFrame):
             dot, chk = getattr(r, "_dot", None), getattr(r, "_chk", None)
             if dot is not None:
                 dot.configure(fg_color=ACCENT if on else "transparent",
-                              border_width=0 if on else 2, border_color=ACCENT if on else BORDER)
+                              border_width=0 if on else 1, border_color=ACCENT if on else DIVIDER)
                 chk.configure(text="✓" if on else "")
         self.selected = fw
         self._update_hero(fw)
