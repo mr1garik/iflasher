@@ -2705,7 +2705,33 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog_bar.set(done / total)
             self.prog_jelly.bump(0.06)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
-            self.prog_sub.configure(text=f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}")
+            sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
+            rate = self._byte_rate(what, done)
+            if rate > 0:
+                sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
+                sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
+            self.prog_sub.configure(text=sub)
+
+    def _byte_rate(self, what: str, done: int) -> float:
+        """Сглаженная скорость загрузки (байт/с) по приращению за время.
+
+        Таймер сбрасывается на новом этапе (what меняется) или новом файле
+        (счётчик байт пошёл назад)."""
+        now = time.perf_counter()
+        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
+            self._db_what = what
+            self._db_rate = 0.0
+            self._db_lt = now
+            self._db_lb = done
+        self._db_done = done
+        dt = now - getattr(self, "_db_lt", now)
+        if dt >= 0.4:
+            inst = (done - getattr(self, "_db_lb", done)) / dt
+            prev = getattr(self, "_db_rate", 0.0)
+            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+            self._db_lt = now
+            self._db_lb = done
+        return getattr(self, "_db_rate", 0.0)
 
     # --- прошивка ---
     def flash(self, mode: Mode) -> None:
@@ -3584,6 +3610,24 @@ class DownloadCenter(ctk.CTkToplevel):
         self.dl_jelly.reset_mood()
         self.prog.grid_remove()
 
+    def _byte_rate(self, what: str, done: int) -> float:
+        """Сглаженная скорость (байт/с); таймер сбрасывается на новом этапе/файле."""
+        now = time.perf_counter()
+        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
+            self._db_what = what
+            self._db_rate = 0.0
+            self._db_lt = now
+            self._db_lb = done
+        self._db_done = done
+        dt = now - getattr(self, "_db_lt", now)
+        if dt >= 0.4:
+            inst = (done - getattr(self, "_db_lb", done)) / dt
+            prev = getattr(self, "_db_rate", 0.0)
+            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+            self._db_lt = now
+            self._db_lb = done
+        return getattr(self, "_db_rate", 0.0)
+
     def download_selected(self) -> None:
         if self.busy or not self.selected:
             return
@@ -3616,8 +3660,12 @@ class DownloadCenter(ctk.CTkToplevel):
                     ui(self.prog_bar.set, done / total)
                     ui(self.dl_jelly.bump, 0.06)
                     ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
-                    ui(self.prog_sub.configure,
-                       {"text": f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"})
+                    sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
+                    rate = self._byte_rate(what, done)
+                    if rate > 0:
+                        sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
+                        sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
+                    ui(self.prog_sub.configure, {"text": sub})
             return cb
 
         def work():
