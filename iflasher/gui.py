@@ -1854,8 +1854,16 @@ class DevicePage(ctk.CTkFrame):
         inner.grid(row=1, column=0, sticky="nsew")
         inner.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(inner, text=tr("С чего начать", "Getting started"), font=font(20, True),
-                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w", pady=(0, 2))
+        head = ctk.CTkFrame(inner, fg_color="transparent")
+        head.grid(row=0, column=0, sticky="ew", pady=(0, 2))
+        head.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(head, text=tr("С чего начать", "Getting started"), font=font(20, True),
+                     text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
+        # спокойная медуза-маскот: пустой экран «дышит», пока телефон не подключён
+        self.welcome_jelly = JellyfishVisual(head, size=48, bg=_resolve(BG))
+        self.welcome_jelly.grid(row=0, column=1, sticky="e", padx=(8, 2))
+        self.welcome_jelly.set_calm(True)
+        self.welcome_jelly.start()
         ctk.CTkLabel(inner, text=tr("Подключите iPhone кабелем — или сразу выберите задачу ниже.",
                                     "Connect the iPhone with a cable — or pick a task below."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 14))
@@ -2039,10 +2047,14 @@ class DevicePage(ctk.CTkFrame):
             self._upd_ready = False
             self._dev_shown = False
             self.welcome.grid()
+            if hasattr(self, "welcome_jelly"):
+                self.welcome_jelly.start()   # экран снова виден — оживляем медузу
             return
         first = not getattr(self, "_dev_shown", False)   # первое появление после «не подключено»
         self._dev_shown = True
         self.welcome.grid_remove()
+        if hasattr(self, "welcome_jelly"):
+            self.welcome_jelly.stop()        # экран скрыт — не тратим CPU
         self.badges.grid()
         self.tiles.grid()
         self.info.grid()
