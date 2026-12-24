@@ -43,6 +43,7 @@ from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
 from iflasher import history
+from iflasher import errlog
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library, version_tuple
 from iflasher.catalog import fetch_firmwares, latest_signed
@@ -1059,6 +1060,7 @@ class Background:
             try:
                 result = work()
             except Exception as e:  # noqa: BLE001
+                errlog.record("Фоновая задача", e)   # полная трассировка в журнал ошибок
                 self.ui(fail or (lambda err: messagebox.showerror(tr("Ошибка", "Error"), str(err))), e)
             else:
                 self.ui(done, result)
@@ -2910,10 +2912,19 @@ class FirmwarePage(ctk.CTkFrame):
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
                            build=fw.build or "", mode=mode_key, result="error", detail=str(e)[:200])
+            # подробный контекст ошибки прошивки — в журнал ошибок, с хвостом лога
+            try:
+                log_tail = self.log.get("end-40l", "end").strip()
+            except tk.TclError:
+                log_tail = ""
+            errlog.record(f"Прошивка {fw.version} ({mode_key}) на {d.product_type or '?'}",
+                          detail=(str(e) + ("\n--- хвост лога ---\n" + log_tail if log_tail else "")))
             self.app.notify_done(tr("Прошивка не удалась", "Flashing failed"),
                                  tr("Произошла ошибка. Откройте программу для подробностей.",
                                     "An error occurred. Open the app for details."))
-            messagebox.showerror(tr("Ошибка", "Error"), str(e))
+            messagebox.showerror(tr("Ошибка", "Error"),
+                                 str(e) + tr("\n\nПричину можно посмотреть в «Журнал → Журнал ошибок».",
+                                             "\n\nSee the cause in \u00abLog → Error log\u00bb."))
             # после неудачной прошивки телефон часто остаётся в Recovery —
             # предлагаем сразу вывести его обратно в обычный режим
             if messagebox.askyesno(
@@ -5394,11 +5405,13 @@ class HistoryPage(ctk.CTkFrame):
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text=tr("Журнал прошивок", "Flashing log"),
                      font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
+        link_button(bar, tr("Журнал ошибок", "Error log"),
+                    self._open_errlog).grid(row=0, column=1, padx=(0, 10))
         link_button(bar, tr("Сохранить для поддержки", "Save for support"),
-                    self._save_report).grid(row=0, column=1, padx=(0, 10))
-        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=2, padx=(0, 4))
+                    self._save_report).grid(row=0, column=2, padx=(0, 10))
+        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=3, padx=(0, 4))
         self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
-        self.clear_btn.grid(row=0, column=3)
+        self.clear_btn.grid(row=0, column=4)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew")
@@ -5418,6 +5431,22 @@ class HistoryPage(ctk.CTkFrame):
                 subprocess.Popen(["xdg-open", str(p)])
         except OSError as e:
             messagebox.showerror(tr("Журнал", "Log"), str(e))
+
+    def _open_errlog(self) -> None:
+        if not errlog.LOG.exists():
+            messagebox.showinfo(tr("Журнал ошибок", "Error log"),
+                                tr("Ошибок пока не записано — это хорошо.",
+                                   "No errors logged yet — that's good."))
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(errlog.LOG))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(errlog.LOG)])
+            else:
+                subprocess.Popen(["xdg-open", str(errlog.LOG)])
+        except OSError as e:
+            messagebox.showerror(tr("Журнал ошибок", "Error log"), str(e))
 
     def _build_report(self) -> str:
         """Диагностический отчёт для поддержки: версия, система, инструменты,
@@ -5457,6 +5486,9 @@ class HistoryPage(ctk.CTkFrame):
             L.append(fw_log or tr("пусто", "empty"))
         except (AttributeError, tk.TclError):
             L.append(tr("недоступно", "unavailable"))
+        L.append("")
+        L.append("== Журнал ошибок / Error log ==")
+        L.append(errlog.tail().strip() or tr("пусто", "empty"))
         return "\n".join(L) + "\n"
 
     def _save_report(self) -> None:
@@ -5578,6 +5610,7 @@ class App(ctk.CTk):
         self._reduce_motion = bool(self.cfg.get("reduce_motion", False))
         set_reduce_motion(self._reduce_motion)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        errlog.install(self)   # записывать необработанные сбои и ошибки интерфейса в журнал
         self._focused = True
         self.bind("<FocusIn>", self._on_focus_in, add="+")
         self.bind("<FocusOut>", self._on_focus_out, add="+")
