@@ -41,6 +41,11 @@ jobs:
   windows:
     needs: [version, test]
     runs-on: windows-latest
+    env:
+      # Authenticode-подпись включается ТОЛЬКО если заданы секреты.
+      # Без них сборка идёт как прежде (неподписанный .exe → SmartScreen).
+      WIN_CERT_PFX: ${{ secrets.WIN_CERT_PFX }}
+      WIN_CERT_PASSWORD: ${{ secrets.WIN_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: msys2/setup-msys2@v2
@@ -67,12 +72,35 @@ jobs:
             --collect-all tkinterdnd2 `
             --add-data "bin/windows;bin/windows" `
             --add-data "iflasher/assets;iflasher/assets" packaging/launch.py
+      - name: Импорт сертификата подписи
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes("$env:RUNNER_TEMP\cert.pfx",
+            [Convert]::FromBase64String($env:WIN_CERT_PFX))
+      - name: Подпись приложения (Authenticode)
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+                Sort-Object FullName | Select-Object -Last 1
+          & $st.FullName sign /f "$env:RUNNER_TEMP\cert.pfx" /p "$env:WIN_CERT_PASSWORD" `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\iFlasher\iFlasher.exe"
       - name: Установщик
         shell: pwsh
         run: |
           $version = "${{ needs.version.outputs.version }}"
           choco install innosetup --no-progress -y | Out-Null
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /DAppVersion=$version packaging\installer.iss
+      - name: Подпись установщика (Authenticode)
+        if: env.WIN_CERT_PFX != ''
+        shell: pwsh
+        run: |
+          $st = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+                Sort-Object FullName | Select-Object -Last 1
+          & $st.FullName sign /f "$env:RUNNER_TEMP\cert.pfx" /p "$env:WIN_CERT_PASSWORD" `
+            /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\iFlasher-Setup-Windows.exe"
+          Remove-Item "$env:RUNNER_TEMP\cert.pfx" -Force
       - uses: actions/upload-artifact@v4
         with:
           name: windows
