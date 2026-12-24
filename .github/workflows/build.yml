@@ -212,9 +212,13 @@ jobs:
           path: dist/iFlasher-Linux-x86_64.tar.gz
 
   release:
-    # Публикуем релиз с файлами автоматически при пуше в main или по тегу v*.
-    if: github.event_name != 'pull_request'
+    # Публикуем релиз, как только собрались Windows и Linux. macOS-arm64 раннер
+    # у GitHub часто недоступен (нехватка мощностей) — его .dmg не блокирует
+    # выпуск: если он всё же собрался, попадёт в релиз, иначе доложим позже.
     needs: [version, windows, macos_arm, linux]
+    if: >-
+      always() && github.event_name != 'pull_request' &&
+      needs.windows.result == 'success' && needs.linux.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
