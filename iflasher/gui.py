@@ -5902,18 +5902,18 @@ class App(ctk.CTk):
         self.grid_rowconfigure(4, weight=1)
 
         # верхняя панель: логотип + вкладки + язык + тема
-        top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=58)
+        top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=50)
         top.grid(row=0, column=0, sticky="ew")
         top.grid_propagate(False)
         self._load_marks()
         self.logo = tk.Label(top, bd=0, highlightthickness=0, takefocus=0)
-        self.logo.pack(side="left", padx=(16, 6))
+        self.logo.pack(side="left", padx=(14, 6))
         self._apply_logo()
-        ctk.CTkLabel(top, text="iFlasher", font=font(17, True), text_color=TEXT).pack(side="left", padx=(0, 6))
-        ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 20))
+        ctk.CTkLabel(top, text="iFlasher", font=font(16, True), text_color=TEXT).pack(side="left", padx=(0, 5))
+        ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 18))
         # вкладки на единой «дорожке» — читаются как один сегментированный блок
         nav_wrap = ctk.CTkFrame(top, fg_color=BORDER, corner_radius=12)
-        nav_wrap.pack(side="left", pady=9)
+        nav_wrap.pack(side="left", pady=6)
         self.nav = {}
         for key in TAB_KEYS:
             b = TabButton(nav_wrap, TAB_ICONS[key], _tab_label(key), lambda k=key: self.show_page(k))
@@ -5972,16 +5972,16 @@ class App(ctk.CTk):
         self.driver_bar.grid_remove()
 
         # полоса устройства (видна всегда)
-        strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=44, border_width=0)
+        strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=38, border_width=0)
         strip.grid(row=3, column=0, sticky="ew")
         strip.grid_propagate(False)
-        self.dot = ctk.CTkLabel(strip, text="●", font=font(14), text_color=MUTED)
+        self.dot = ctk.CTkLabel(strip, text="●", font=font(13), text_color=MUTED)
         self.dot.pack(side="left", padx=(20, 8))
         self.strip_text = ctk.CTkLabel(strip, text=tr("Поиск устройства…", "Searching for device…"),
                                        font=font(12), text_color=TEXT)
         self.strip_text.pack(side="left")
         secondary_button(strip, tr("Обновить", "Refresh"), self.refresh_device, width=110).pack(
-            side="right", padx=16, pady=6)
+            side="right", padx=16, pady=4)
 
         # контент
         content = ctk.CTkFrame(self, fg_color="transparent")
