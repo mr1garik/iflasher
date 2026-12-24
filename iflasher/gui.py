@@ -2669,11 +2669,20 @@ class FirmwarePage(ctk.CTkFrame):
                 if newest:
                     Badge(status, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=1)
                 if signed is None:
-                    Badge(status, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=1)
+                    b = Badge(status, tr("подпись: не проверена", "signature: unknown"), "info")
+                    b.pack(side="left", padx=1)
+                    Tooltip(b, tr("Подпись Apple станет известна после «Обновить список» или подключения iPhone.",
+                                  "Apple signing status becomes known after “Refresh list” or connecting the iPhone."))
                 elif signed:
-                    Badge(status, tr("✓ можно", "✓ OK"), "ok").pack(side="left", padx=1)
+                    b = Badge(status, tr("✓ подписывается", "✓ signed"), "ok")
+                    b.pack(side="left", padx=1)
+                    Tooltip(b, tr("Apple сейчас подписывает эту версию — её можно установить.",
+                                  "Apple is currently signing this version — it can be installed."))
                 else:
-                    Badge(status, tr("не подписана", "not signed"), "bad").pack(side="left", padx=1)
+                    b = Badge(status, tr("✕ не подписывается", "✕ not signed"), "bad")
+                    b.pack(side="left", padx=1)
+                    Tooltip(b, tr("Apple больше не подписывает эту версию — установить нельзя.",
+                                  "Apple no longer signs this version — it can't be installed."))
             else:
                 bold = i == 0
                 ctk.CTkLabel(row, text=text, font=font(12, bold), text_color=TEXT if bold else MUTED,
@@ -2707,11 +2716,20 @@ class FirmwarePage(ctk.CTkFrame):
         if fw is getattr(self, "_newest", None):
             Badge(self.hero_badges, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=2)
         if sg is None:
-            Badge(self.hero_badges, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=2)
+            b = Badge(self.hero_badges, tr("подпись: не проверена", "signature: unknown"), "info")
+            b.pack(side="left", padx=2)
+            Tooltip(b, tr("Подпись Apple станет известна после «Обновить список» или подключения iPhone.",
+                          "Apple signing status becomes known after “Refresh list” or connecting the iPhone."))
         elif sg:
-            Badge(self.hero_badges, tr("✓ можно ставить", "✓ installable"), "ok").pack(side="left", padx=2)
+            b = Badge(self.hero_badges, tr("✓ подписывается", "✓ signed"), "ok")
+            b.pack(side="left", padx=2)
+            Tooltip(b, tr("Apple сейчас подписывает эту версию — её можно установить.",
+                          "Apple is currently signing this version — it can be installed."))
         else:
-            Badge(self.hero_badges, tr("не подписана", "not signed"), "bad").pack(side="left", padx=2)
+            b = Badge(self.hero_badges, tr("✕ не подписывается", "✕ not signed"), "bad")
+            b.pack(side="left", padx=2)
+            Tooltip(b, tr("Apple больше не подписывает эту версию — установить нельзя.",
+                          "Apple no longer signs this version — it can't be installed."))
 
     # --- скачивание ---
     def start_update(self) -> None:
@@ -3962,15 +3980,20 @@ class BatteryPage(ctk.CTkFrame):
         self.status_dot.grid(row=0, column=1, padx=(0, 4))
         self.verdict = Badge(bar, tr("не проверено", "not checked"), "info")
         self.verdict.grid(row=0, column=2, padx=(0, 8))
-        link_button(bar, tr("Калибровка здоровья", "Calibrate health"),
-                    lambda: InfoDialog(self, tr("Калибровка здоровья", "Battery health calibration"),
-                                       calibration_guide())).grid(row=0, column=3)
-        link_button(bar, tr("Сообщение об АКБ", "Battery message"),
-                    lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
-                                       repair_guide())).grid(row=0, column=4)
-        link_button(bar, tr("Экспорт отчёта", "Export report"), self.export_report).grid(row=0, column=5)
+        # эти действия имеют смысл только после проверки — прячем их, пока отчёта нет
+        self.calib_link = link_button(bar, tr("Калибровка здоровья", "Calibrate health"),
+                                      lambda: InfoDialog(self, tr("Калибровка здоровья", "Battery health calibration"),
+                                                         calibration_guide()))
+        self.calib_link.grid(row=0, column=3)
+        self.msg_link = link_button(bar, tr("Сообщение об АКБ", "Battery message"),
+                                    lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
+                                                       repair_guide()))
+        self.msg_link.grid(row=0, column=4)
+        self.export_link = link_button(bar, tr("Экспорт отчёта", "Export report"), self.export_report)
+        self.export_link.grid(row=0, column=5)
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
         self.check_btn.grid(row=0, column=6, padx=(8, 0))
+        self._bar_actions = (self.calib_link, self.msg_link, self.export_link, self.check_btn)
 
         # прокручиваемое тело — чтобы плитки, карточка здоровья, таблица, блок
         # замены и находки помещались при любом размере окна
@@ -4084,6 +4107,13 @@ class BatteryPage(ctk.CTkFrame):
         else:
             self.empty.grid_remove()
             self.body.grid()
+        # пока нет отчёта — верхние действия (ссылки + «Проверить») скрыты:
+        # проверку запускает центральная кнопка пустого состояния, без дубля
+        for w in getattr(self, "_bar_actions", ()):
+            try:
+                w.grid_remove() if empty else w.grid()
+            except tk.TclError:
+                pass
 
     def refresh(self) -> None:
         from iflasher.device import read_battery_report
