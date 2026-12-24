@@ -2759,6 +2759,15 @@ class FirmwarePage(ctk.CTkFrame):
                                  tr("Произошла ошибка. Откройте программу для подробностей.",
                                     "An error occurred. Open the app for details."))
             messagebox.showerror(tr("Ошибка", "Error"), str(e))
+            # после неудачной прошивки телефон часто остаётся в Recovery —
+            # предлагаем сразу вывести его обратно в обычный режим
+            if messagebox.askyesno(
+                    tr("Телефон в Recovery?", "Phone in Recovery?"),
+                    tr("Если телефон остался в режиме Recovery (экран с кабелем), его нужно вывести "
+                       "обратно. Сделать это сейчас?\n\nПозже это доступно кнопкой «Выйти из Recovery».",
+                       "If the phone is stuck in Recovery mode (cable screen), it needs to be brought "
+                       "back. Do it now?\n\nLater this is available via the \u00abExit Recovery\u00bb button.")):
+                self.do_exit_recovery()
 
         self.bg.run(work, done, fail)
 
