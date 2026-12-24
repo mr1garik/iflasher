@@ -1106,6 +1106,57 @@ def link_button(master, text, command):
                          fg_color="transparent", hover_color=HOVER, text_color=MUTED, width=10)
 
 
+def _center_on_parent(win, parent) -> None:
+    """Ставим окно по центру родителя (чуть выше середины — так приятнее)."""
+    try:
+        top = parent.winfo_toplevel()
+        pw, ph = top.winfo_width(), top.winfo_height()
+        px, py = top.winfo_rootx(), top.winfo_rooty()
+        ww, wh = win.winfo_width(), win.winfo_height()
+        if ww <= 1:                       # геометрия ещё не применилась
+            ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+        x = px + max(0, (pw - ww) // 2)
+        y = py + max(0, (ph - wh) // 3)
+        win.geometry(f"+{x}+{y}")
+    except tk.TclError:
+        pass
+
+
+def setup_dialog(win, parent, *, on_enter=None, on_escape=None) -> None:
+    """Единая логика всплывающих окон: модальность, центрирование по родителю,
+    клавиши Esc (закрыть) и Enter (главное действие), фокус на окне.
+
+    Раньше окна лишь вызывали grab_set и открывались где попало — теперь
+    они центрируются, перехватывают клавиатуру и ведут себя предсказуемо."""
+    close = on_escape or win.destroy
+    win.bind("<Escape>", lambda _e: close())
+    if on_enter is not None:
+        def _enter(_e=None):
+            w = win.focus_get()
+            # не перехватываем Enter в многострочном поле ввода
+            if isinstance(w, (ctk.CTkTextbox, tk.Text)):
+                return
+            on_enter()
+        win.bind("<Return>", _enter)
+        win.bind("<KP_Enter>", _enter)
+
+    def _ready():
+        try:
+            win.update_idletasks()
+            _center_on_parent(win, parent)
+            win.grab_set()
+            win.lift()
+            win.focus_force()
+        except tk.TclError:
+            pass
+
+    try:
+        win.transient(parent.winfo_toplevel())
+    except (tk.TclError, AttributeError):
+        pass
+    win.after(50, _ready)
+
+
 def section_head(master, text: str, **kw):
     """Единый заголовок раздела: маленькие ПРОПИСНЫЕ приглушённые буквы (как в iActivator)."""
     return ctk.CTkLabel(master, text=text.upper(), font=font(11, True), text_color=MUTED,
@@ -1226,7 +1277,7 @@ class InfoDialog(ctk.CTkToplevel):
         box.insert("1.0", text)
         box.configure(state="disabled")
         primary_button(self, tr("Понятно", "OK"), self.destroy, width=140).pack(anchor="e", padx=20, pady=16)
-        self.after(50, self.grab_set)
+        setup_dialog(self, master, on_enter=self.destroy)
 
 
 class ProjectCard(ctk.CTkFrame):
@@ -3065,7 +3116,7 @@ class ModelMultiPicker(ctk.CTkToplevel):
         self.add_btn.grid(row=0, column=1)
 
         self._show_mode(self.MODE_MODELS)
-        self.after(50, self.grab_set)
+        setup_dialog(self, master, on_enter=self._confirm_if_ready)
         self.after(150, self._load_tile_versions)
 
     # ---------- переключение режимов ----------
@@ -3299,6 +3350,14 @@ class ModelMultiPicker(ctk.CTkToplevel):
         self.sel_lbl.configure(text=text)
         self.add_btn.configure(state="disabled" if not n else "normal")
 
+    def _confirm_if_ready(self) -> None:
+        # Enter подтверждает, только когда есть выбор (кнопка активна)
+        try:
+            if str(self.add_btn.cget("state")) != "disabled":
+                self._confirm()
+        except tk.TclError:
+            pass
+
     def _confirm(self) -> None:
         if self.mode == self.MODE_MODELS:
             idents = list(self.selected)
@@ -3422,7 +3481,7 @@ class DownloadCenter(ctk.CTkToplevel):
 
         self._set_folder_label()
         self.update_summary()
-        self.after(50, self.grab_set)
+        setup_dialog(self, app, on_escape=self._esc_close)
         self.after(120, self.load_model)
 
     # ---- служебное ----
@@ -3644,6 +3703,13 @@ class DownloadCenter(ctk.CTkToplevel):
     def request_cancel(self) -> None:
         self.cancel_requested = True
         self.prog_title.configure(text=tr("Останавливаем…", "Stopping…"))
+
+    def _esc_close(self) -> None:
+        # во время загрузки Esc не закрывает окно резко, а останавливает загрузку
+        if self.busy:
+            self.request_cancel()
+        else:
+            self.destroy()
 
     def set_busy(self, busy: bool, outcome: str = "") -> None:
         self.busy = busy
