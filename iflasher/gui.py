@@ -2025,14 +2025,21 @@ class DevicePage(ctk.CTkFrame):
             self.upd.grid_remove()
             self.fix.grid_remove()
             self._upd_ready = False
+            self._dev_shown = False
             self.welcome.grid()
             return
+        first = not getattr(self, "_dev_shown", False)   # первое появление после «не подключено»
+        self._dev_shown = True
         self.welcome.grid_remove()
         self.badges.grid()
         self.tiles.grid()
         self.info.grid()
         self.hint.grid()
         self.fix.grid()
+        if first and not REDUCE_MOTION:
+            # карточки устройства мягко «въезжают» при подключении телефона
+            reveal(self.tiles, top=0, bottom=12, drop=16)
+            reveal(self.info, top=0, bottom=0, drop=18)
         self._update_mode_notice(d)
         self._update_upgrade_card(d)
         # плитки-показатели
@@ -4769,7 +4776,11 @@ class FlashPage(ctk.CTkFrame):
         self.show_mode(self.SINGLE)
 
     def _switch(self, value: str) -> None:
-        self.show_mode(self.MULTI if value == self._many else self.SINGLE)
+        which = self.MULTI if value == self._many else self.SINGLE
+        self.show_mode(which)
+        # направленный слайд: «Несколько» въезжает справа, «Один» — слева
+        page = self.app.multi_page if which == self.MULTI else self.app.fw_page
+        self.app._animate_page_in(page, 1 if which == self.MULTI else -1)
 
     def show_mode(self, which: str) -> None:
         self.current = which
@@ -5494,19 +5505,20 @@ class App(ctk.CTk):
         self.build_ui()
 
     def show_page(self, key: str) -> None:
+        prev = getattr(self, "current_page", None)
         # «multi» приходит с плитки на главной — открываем вкладку «Прошивка» в режиме партии
         if key == "multi":
             self.current_page = "fw"
             self.flash_page.tkraise()
             self.flash_page.show_mode(FlashPage.MULTI)
-            self._animate_page_in(self.flash_page)
+            self._animate_page_in(self.flash_page, self._nav_dir(prev, "fw"))
             for k, b in self.nav.items():
                 b.set_active(k == "fw")
             return
         self.current_page = key
         page = self.pages[key]
         page.tkraise()
-        self._animate_page_in(page)
+        self._animate_page_in(page, self._nav_dir(prev, key))
         if key == "fw":
             self.flash_page.on_show()
         elif key == "settings":
@@ -5516,13 +5528,26 @@ class App(ctk.CTk):
         for k, b in self.nav.items():
             b.set_active(k == key)
 
-    def _animate_page_in(self, page) -> None:
-        """Лёгкое «оседание» страницы при переключении вкладки (подъём на место)."""
-        if getattr(self, "_reduce_motion", False):
+    def _nav_dir(self, prev, key) -> int:
+        """Направление перехода по порядку вкладок: +1 вправо, -1 влево, 0 — неизвестно."""
+        if prev not in TAB_KEYS or key not in TAB_KEYS or prev == key:
+            return 0
+        return 1 if TAB_KEYS.index(key) > TAB_KEYS.index(prev) else -1
+
+    def _animate_page_in(self, page, direction: int = 0) -> None:
+        """Направленный «въезд» страницы: лёгкий слайд в сторону перехода + оседание."""
+        if getattr(self, "_reduce_motion", False) or REDUCE_MOTION:
+            try:
+                page.grid_configure(padx=0, pady=0)
+            except tk.TclError:
+                pass
             return
-        drop = 14
+        off = 34 * (direction if direction else 1)   # неизвестно → мягко справа
+        start_l = off if off > 0 else 0              # вход справа → старт сдвинут вправо
+        start_r = -off if off < 0 else 0             # вход слева → старт сдвинут влево
+        drop = 8
         try:
-            page.grid_configure(pady=(drop, 0))
+            page.grid_configure(padx=(start_l, start_r), pady=(drop, 0))
         except tk.TclError:
             return
         page._anim_tok = tok = object()
@@ -5531,11 +5556,12 @@ class App(ctk.CTk):
             if getattr(page, "_anim_tok", None) is not tok:
                 return  # перехвачено более свежим переключением
             try:
-                page.grid_configure(pady=(round(drop * (1 - p)), 0))
+                page.grid_configure(padx=(round(start_l * (1 - p)), round(start_r * (1 - p))),
+                                    pady=(round(drop * (1 - p)), 0))
             except tk.TclError:
                 pass
 
-        tween(page, 170, apply)
+        tween(page, 210, apply)
 
     def _set_window_icon(self) -> None:
         """Иконка окна/панели задач из фирменного набора (без PIL — Tk читает PNG)."""
