@@ -2734,6 +2734,60 @@ class FirmwarePage(ctk.CTkFrame):
             self._db_lb = done
         return getattr(self, "_db_rate", 0.0)
 
+    def _offer_backup(self) -> bool:
+        """Перед стиранием предлагаем сделать резервную копию.
+
+        Возвращает True — продолжать стирание, False — остановиться
+        (пользователь пойдёт делать копию или передумал)."""
+        ans = messagebox.askyesnocancel(
+            tr("Резервная копия", "Backup"),
+            tr("Стирание удалит ВСЕ данные (фото, сообщения, приложения). "
+               "Есть свежая резервная копия этого iPhone?\n\n"
+               "«Да» — копия есть, продолжить стирание.\n"
+               "«Нет» — покажу, как сделать копию (стирание отменится).\n"
+               "«Отмена» — не стирать.",
+               "Erasing will delete ALL data (photos, messages, apps). "
+               "Do you have a recent backup of this iPhone?\n\n"
+               "\u00abYes\u00bb — I have a backup, continue erasing.\n"
+               "\u00abNo\u00bb — show me how to make one (erase is cancelled).\n"
+               "\u00abCancel\u00bb — don't erase."),
+            icon="warning")
+        if ans is None:
+            return False          # Отмена
+        if ans:
+            return True           # копия есть — продолжаем
+        # копии нет — показываем инструкцию штатного механизма Apple
+        if sys.platform == "darwin":
+            steps = tr(
+                "Как сделать резервную копию на Mac:\n"
+                "1. Откройте Finder и выберите iPhone в боковой панели.\n"
+                "2. На вкладке «Основные» нажмите «Создать резервную копию сейчас».\n"
+                "3. Для сохранности паролей и «Здоровья» включите «Зашифровать "
+                "локальную копию» и задайте пароль.\n\n"
+                "После копии снова запустите стирание.",
+                "How to back up on a Mac:\n"
+                "1. Open Finder and select the iPhone in the sidebar.\n"
+                "2. On the General tab click \u00abBack Up Now\u00bb.\n"
+                "3. To keep passwords and Health data, enable \u00abEncrypt local "
+                "backup\u00bb and set a password.\n\n"
+                "After the backup, start erasing again.")
+        else:
+            steps = tr(
+                "Как сделать резервную копию на Windows:\n"
+                "1. Установите приложение «Apple Devices» (Microsoft Store) или iTunes.\n"
+                "2. Подключите iPhone, откройте приложение и выберите устройство.\n"
+                "3. Нажмите «Создать резервную копию сейчас». Для паролей и «Здоровья» "
+                "включите шифрование копии и задайте пароль.\n\n"
+                "После копии снова запустите стирание.",
+                "How to back up on Windows:\n"
+                "1. Install the \u00abApple Devices\u00bb app (Microsoft Store) or iTunes.\n"
+                "2. Connect the iPhone, open the app and select the device.\n"
+                "3. Click \u00abBack Up Now\u00bb. For passwords and Health data enable "
+                "backup encryption and set a password.\n\n"
+                "After the backup, start erasing again.")
+        messagebox.showinfo(tr("Как сделать резервную копию", "How to back up"), steps)
+        return False              # останавливаемся — пусть сделают копию
+
     # --- прошивка ---
     def flash(self, mode: Mode) -> None:
         if self.busy:
@@ -2761,10 +2815,13 @@ class FirmwarePage(ctk.CTkFrame):
                  "\n\nDo not disconnect the phone or turn off the computer until it finishes. Start?")
         if not messagebox.askyesno(title, text, icon="warning"):
             return
-        if mode is Mode.ERASE and not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
-                                                          tr("Точно стереть ВСЕ данные?",
-                                                             "Really erase ALL data?"), icon="warning"):
-            return
+        if mode is Mode.ERASE:
+            if not self._offer_backup():     # предложить резервную копию перед стиранием
+                return
+            if not messagebox.askyesno(tr("Подтверждение", "Confirmation"),
+                                       tr("Точно стереть ВСЕ данные?",
+                                          "Really erase ALL data?"), icon="warning"):
+                return
         self.set_busy(True, tr(f"{title} до iOS {fw.version}", f"{title} to iOS {fw.version}"))
         self.prog_sub.configure(text=tr("Обычно занимает 10–30 минут", "Usually takes 10–30 minutes"))
         keep = self.fast_var.get()
