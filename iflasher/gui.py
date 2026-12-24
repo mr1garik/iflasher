@@ -2399,6 +2399,7 @@ class FirmwarePage(ctk.CTkFrame):
         if busy:
             self._flash_t0 = time.perf_counter()
             self._eta = None
+            self._eta_samples = []
             self._pct_shown = 0.0
             self._last_step = None
             self.prog_title.configure(text=title)
@@ -2945,17 +2946,40 @@ class FirmwarePage(ctk.CTkFrame):
         self.prog_sub.configure(text=sub)
 
     def _eta_text(self, overall: float) -> str:
-        """Сглаженная оценка «осталось ~…» по прошедшему времени и доле выполнения."""
+        """Оценка «осталось ~…» по НЕДАВНЕЙ скорости прогресса, а не по среднему
+        за всю прошивку. Этапы (передача, запись, проверка) идут с очень разной
+        скоростью, поэтому глобальное среднее сильно прыгало; скользящее окно
+        последних ~20 с подстраивается под текущий этап."""
         t0 = getattr(self, "_flash_t0", None)
         if t0 is None:
             return ""
-        elapsed = time.perf_counter() - t0
-        if overall <= 0.02 or elapsed < 3:
-            return tr("оцениваю время…", "estimating…")
-        raw = elapsed * (1 - overall) / overall
+        now = time.perf_counter()
+        elapsed = now - t0
+        samples = getattr(self, "_eta_samples", None)
+        if samples is None:
+            samples = self._eta_samples = []
+        samples.append((now, overall))
+        cutoff = now - 20.0                      # окно последних ~20 секунд
+        while len(samples) > 2 and samples[0][0] < cutoff:
+            samples.pop(0)
+
         prev = getattr(self, "_eta", None)
-        # экспоненциальное сглаживание + не даём оценке расти в конце
-        self._eta = raw if prev is None else min(prev, prev * 0.6 + raw * 0.4) if raw < prev else prev * 0.7 + raw * 0.3
+        if overall <= 0.01 or elapsed < 4 or len(samples) < 2:
+            return tr("оцениваю время…", "estimating…")
+        t_old, ov_old = samples[0]
+        dt, dov = now - t_old, overall - ov_old
+        if dt < 1.5 or dov <= 1e-4:               # прогресс стоит — держим прошлую оценку
+            if prev is None:
+                return tr("оцениваю время…", "estimating…")
+            return tr("осталось ", "") + fmt_eta(prev) + tr("", " left")
+        raw = (1.0 - overall) / (dov / dt)        # по недавнему темпу (доля/сек)
+        # сглаживание; ближе к концу не даём оценке расти рывками
+        if prev is None:
+            self._eta = raw
+        elif raw < prev:
+            self._eta = prev * 0.6 + raw * 0.4
+        else:
+            self._eta = prev * 0.75 + raw * 0.25
         return tr("осталось ", "") + fmt_eta(self._eta) + tr("", " left")
 
     def toggle_fast(self) -> None:
