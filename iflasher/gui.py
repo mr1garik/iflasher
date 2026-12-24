@@ -50,8 +50,9 @@ from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, find_tool,
-                              is_cached, list_devices, preflight, run_flash, run_flash_plans)
+                              clear_cache, detect_device, dfu_guide, driver_status, enter_recovery,
+                              exit_recovery, find_tool, is_cached, list_devices, preflight, run_flash,
+                              run_flash_plans)
 from iflasher.storage import human_size, library_warnings
 from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
                              install_update)
@@ -5318,6 +5319,7 @@ class SettingsPage(ctk.CTkFrame):
         has_folder = bool(self.cfg.get("library"))
         has_tools = bool(find_tool("idevicerestore")) and bool(find_tool("irecovery"))
         has_device = getattr(self.app, "device", None) is not None
+        drv_needed, drv_ok, drv_detail = driver_status()
 
         steps = [
             (tr("Папка для прошивок выбрана", "Firmware folder is set"), has_folder,
@@ -5326,14 +5328,53 @@ class SettingsPage(ctk.CTkFrame):
             (tr("Инструменты прошивки найдены", "Flashing tools found"), has_tools,
              "idevicerestore · irecovery" if has_tools
              else tr("не найдены в системе", "not found on the system"), None, None),
-            (tr("iPhone подключён по USB", "iPhone connected over USB"), has_device,
-             "" if has_device else tr("подключите кабелем", "plug it in with a cable"),
-             tr("Обновить", "Refresh"), self.app.refresh_device),
         ]
+        if drv_needed:
+            steps.append((
+                tr("Драйвер Apple USB установлен", "Apple USB driver installed"), drv_ok,
+                drv_detail if drv_ok else tr("без него телефон не определится",
+                                             "the phone won't be detected without it"),
+                None if drv_ok else tr("Установить", "Install"),
+                None if drv_ok else self._install_driver))
+        steps.append((
+            tr("iPhone подключён по USB", "iPhone connected over USB"), has_device,
+            "" if has_device else tr("подключите кабелем", "plug it in with a cable"),
+            tr("Обновить", "Refresh"), self.app.refresh_device))
         # «текущий» шаг — первый незавершённый, его подсвечиваем
         current = next((i for i, s in enumerate(steps) if not s[1]), -1)
         for i, (label, done, hint, act, cmd) in enumerate(steps):
             self._step_row(box, i, i + 1, label, done, hint, act, cmd, current == i)
+
+    def _install_driver(self) -> None:
+        """Помочь установить USB-драйвер: открыть официальную установку (Windows)
+        или показать команду установки usbmuxd (Linux)."""
+        if sys.platform == "win32":
+            if messagebox.askyesno(
+                    tr("Драйвер Apple USB", "Apple USB driver"),
+                    tr("Драйвер ставится вместе с приложением «Apple Devices» (или iTunes) от Apple. "
+                       "Открыть страницу установки сейчас?\n\nПосле установки переподключите телефон "
+                       "и нажмите «Обновить».",
+                       "The driver is installed together with Apple's \u00abApple Devices\u00bb app "
+                       "(or iTunes). Open the install page now?\n\nAfter installing, reconnect the "
+                       "phone and press \u00abRefresh\u00bb.")):
+                # официальная страница «Apple Devices» в Microsoft Store
+                try:
+                    os.startfile("ms-windows-store://pdp/?productid=9NP83LWLPZ9K")  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    webbrowser.open("https://support.apple.com/118525")
+        elif sys.platform.startswith("linux"):
+            messagebox.showinfo(
+                tr("Установка usbmuxd", "Install usbmuxd"),
+                tr("Нужен пакет usbmuxd (libimobiledevice). Установите его командой для вашего "
+                   "дистрибутива, затем переподключите телефон:\n\n"
+                   "  Ubuntu/Debian:  sudo apt install usbmuxd libimobiledevice6\n"
+                   "  Fedora:         sudo dnf install usbmuxd libimobiledevice\n"
+                   "  Arch:           sudo pacman -S usbmuxd libimobiledevice",
+                   "You need the usbmuxd package (libimobiledevice). Install it with your "
+                   "distro's command, then reconnect the phone:\n\n"
+                   "  Ubuntu/Debian:  sudo apt install usbmuxd libimobiledevice6\n"
+                   "  Fedora:         sudo dnf install usbmuxd libimobiledevice\n"
+                   "  Arch:           sudo pacman -S usbmuxd libimobiledevice"))
 
     def _step_row(self, parent, idx: int, num: int, label: str, done: bool,
                   hint: str = "", action: Optional[str] = None,

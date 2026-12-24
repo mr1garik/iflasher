@@ -59,6 +59,33 @@ def find_tool(name: str) -> Optional[str]:
     return shutil.which(name) or next((str(Path(d) / name) for d in extra if (Path(d) / name).is_file()), None)
 
 
+def driver_status() -> tuple[bool, bool, str]:
+    """Состояние USB-драйвера для связи с iPhone.
+
+    Возвращает (needed, ok, detail):
+      needed — нужен ли отдельный драйвер на этой ОС;
+      ok     — найден ли он;
+      detail — короткое пояснение для пользователя.
+    macOS: драйвер встроен. Windows: Apple Mobile Device USB Driver.
+    Linux: usbmuxd (libimobiledevice).
+    """
+    if sys.platform == "darwin":
+        return (False, True, "встроен в macOS")
+    if sys.platform == "win32":
+        candidates = []
+        for var in ("CommonProgramFiles", "CommonProgramFiles(x86)", "ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(var)
+            if base:
+                candidates.append(Path(base) / "Apple" / "Mobile Device Support")
+                candidates.append(Path(base) / "Apple" / "Apple Application Support")
+        ok = any(p.exists() for p in candidates)
+        return (True, ok, "Apple Mobile Device USB Driver")
+    # Linux: usbmuxd должен быть установлен и доступен
+    ok = bool(shutil.which("usbmuxd")) or Path("/var/run/usbmuxd").exists() \
+        or Path("/run/usbmuxd").exists()
+    return (True, ok, "usbmuxd (libimobiledevice)")
+
+
 def _no_window() -> dict:
     # На Windows не показывать чёрное окно консоли у дочерних процессов.
     return {"creationflags": 0x08000000} if sys.platform == "win32" else {}
