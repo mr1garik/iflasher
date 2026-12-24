@@ -9,6 +9,7 @@ on:
       - "DESIGN.md"
       - "docs/**"
       - ".gitignore"
+      - ".claude/**"
   workflow_dispatch:
 
 permissions:
