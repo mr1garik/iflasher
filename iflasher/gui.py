@@ -708,6 +708,502 @@ class JellyfishVisual(ctk.CTkCanvas):
         self.create_image(S / 2, S / 2, image=self._photo)
 
 
+# ---------- сцена «Погружение Кусто» (фон экрана прошивки) ----------
+_DIVE_TOP = (150, 206, 210)
+_DIVE_BOT = (5, 17, 38)
+_SA_ACC = (226, 99, 50)
+_SA_DK = (168, 62, 26)
+_SA_HI = (247, 163, 108)
+_SA_YEL = (236, 178, 74)
+_STEEL = (208, 212, 216)
+_STEEL_DK = (150, 156, 162)
+_DIVE_BASE_FULL = None   # кэш фоновой сцены (рисуется один раз)
+_DIVE_SAUCER = None      # кэш спрайта блюдца: (PIL, cx, cy)
+
+
+def _dive_lerp(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
+
+
+def _dive_vgrad(w, h, top, bot, power=1.0):
+    col = _PILImage.new("RGB", (1, h))
+    px = col.load()
+    for y in range(h):
+        px[0, y] = _dive_lerp(top, bot, (y / max(1, h - 1)) ** power)
+    return col.resize((w, h))
+
+
+def _dive_shape_grad(size, top, bot, drawshape):
+    g = _dive_vgrad(size[0], size[1], top, bot).convert("RGBA")
+    m = _PILImage.new("L", size, 0)
+    drawshape(_PILDraw.Draw(m))
+    g.putalpha(m)
+    return g
+
+
+def _dive_fish(img, cx, cy, flip, a=130, col=(70, 100, 120)):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    s = -1 if flip else 1
+    bl = 11
+    d.ellipse([cx - bl, cy - bl * 0.42, cx + bl, cy + bl * 0.42], fill=(*col, a))
+    d.polygon([(cx - s * bl, cy), (cx - s * bl * 1.7, cy - bl * 0.55),
+               (cx - s * bl * 1.7, cy + bl * 0.55)], fill=(*col, a))
+    d.polygon([(cx + s * bl * 0.1, cy - bl * 0.3), (cx + s * bl * 0.4, cy - bl * 0.8),
+               (cx + s * bl * 0.5, cy - bl * 0.3)], fill=(*col, a))
+    ex0, ex1 = sorted([cx + s * bl * 0.45, cx + s * bl * 0.62])
+    d.ellipse([ex0, cy - bl * 0.14, ex1, cy + bl * 0.03], fill=(240, 244, 248, a))
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_jelly(img, cx, cy):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    rx, ry = 17, 15
+    dome = _dive_shape_grad((rx * 2, ry * 2 + 4), (255, 226, 214, 235), (226, 150, 122, 180),
+                            lambda dd: dd.pieslice([0, 0, rx * 2, ry * 2], 180, 360, fill=235))
+    ov.alpha_composite(dome, (cx - rx, cy - ry))
+    d.arc([cx - rx + 2, cy - ry, cx + rx - 2, cy + ry - 2], 185, 355, fill=(255, 240, 232, 150), width=1)
+    for k in range(6):
+        tx = cx - rx + int((k + 0.5) / 6 * 2 * rx)
+        pts = [(tx, cy)]
+        for seg in range(1, 7):
+            pts.append((tx + int(math.sin(k + seg * 0.5) * 2.6), cy + seg * 5))
+        d.line(pts, fill=(240, 176, 156, 190), width=1, joint="curve")
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_calypso(img, sy):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    cx = int(img.size[0] * 0.52)
+    y = sy
+    hull = _dive_shape_grad((92, 16), (250, 250, 248), (214, 216, 218),
+                            lambda dd: dd.polygon([(2, 0), (88, 0), (78, 13), (10, 13)], fill=255))
+    ov.alpha_composite(hull, (cx - 46, y - 2))
+    d.rectangle([cx - 46, y - 5, cx + 42, y - 2], fill=_SA_ACC)
+    d.rounded_rectangle([cx - 24, y - 16, cx + 2, y - 5], 3, fill=(252, 252, 252))
+    for ix in (-20, -13):
+        d.rectangle([cx + ix, y - 13, cx + ix + 4, y - 9], fill=(198, 235, 246))
+    d.line([(cx + 16, y - 5), (cx + 10, y - 28)], fill=_STEEL_DK, width=2)
+    d.line([(cx + 28, y - 5), (cx + 10, y - 28)], fill=_STEEL_DK, width=2)
+    d.line([(cx + 10, y - 28), (cx + 34, y - 10)], fill=_STEEL_DK, width=1)
+    d.line([(cx - 24, y - 16), (cx - 24, y - 30)], fill=(205, 205, 205), width=1)
+    d.polygon([(cx - 24, y - 30), (cx - 24, y - 22), (cx - 13, y - 26)], fill=_SA_ACC)
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_render_base(w=1120, h=760):
+    import random as _r
+    W, H = w, h
+    base = _dive_vgrad(W, H, _DIVE_TOP, _DIVE_BOT, 1.3).convert("RGBA")
+    sy = 26
+    rays = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    rd = _PILDraw.Draw(rays)
+    for x, ww, a in ((0.22, 26, 26), (0.40, 40, 34), (0.58, 22, 22), (0.72, 34, 30), (0.88, 18, 18)):
+        cx = int(W * x)
+        sk = int(W * 0.07)
+        rd.polygon([(cx - ww, sy), (cx + ww, sy), (cx + sk + int(ww * 0.3), int(H * 0.95)),
+                    (cx + sk - int(ww * 0.8), int(H * 0.95))], fill=(255, 252, 235, a))
+    base = _PILImage.alpha_composite(base, rays.filter(_PILFilter.GaussianBlur(24)))
+    cst = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    cd = _PILDraw.Draw(cst)
+    for i in range(30):
+        x = int(W * i / 29)
+        yy = sy + 8 + int(math.sin(i * 0.8) * 4)
+        cd.line([(x, yy), (x + 16, yy + 3)], fill=(232, 250, 250, 120), width=2)
+    base = _PILImage.alpha_composite(base, cst.filter(_PILFilter.GaussianBlur(1.4)))
+    wl = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    _PILDraw.Draw(wl).line([(x, sy + int(math.sin(x / 11) * 2.2)) for x in range(0, W + 1, 3)],
+                           fill=(226, 248, 248), width=2, joint="curve")
+    base = _PILImage.alpha_composite(base, wl)
+    sn = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    sd = _PILDraw.Draw(sn)
+    rnd = _r.Random(7)
+    for _ in range(150):
+        px_ = int(rnd.random() * W)
+        py_ = int(rnd.random() * H)
+        rr = rnd.choice([0.8, 1.2, 1.6])
+        sd.ellipse([px_ - rr, py_ - rr, px_ + rr, py_ + rr], fill=(220, 236, 240, rnd.randint(25, 70)))
+    base = _PILImage.alpha_composite(base, sn)
+    sb = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    bd = _PILDraw.Draw(sb)
+    byy = H - 26
+    poly = [(0, H), (0, byy)] + [(x, byy + int(math.sin(x / 40) * 7)) for x in range(0, W + 1, 24)] + [(W, byy), (W, H)]
+    bd.polygon(poly, fill=(30, 46, 52, 210))
+    for rx in (0.2, 0.5, 0.78):
+        cx = int(W * rx)
+        bd.ellipse([cx - 16, byy + 6, cx + 16, byy + 20], fill=(22, 36, 42, 210))
+    base = _PILImage.alpha_composite(base, sb.filter(_PILFilter.GaussianBlur(1.2)))
+    base = _dive_calypso(base, sy)
+    base = _dive_fish(base, int(W * 0.12), int(H * 0.52), False, 130)
+    base = _dive_fish(base, int(W * 0.18), int(H * 0.62), True, 95)
+    base = _dive_fish(base, int(W * 0.90), int(H * 0.70), True, 110, (84, 112, 132))
+    base = _dive_fish(base, int(W * 0.84), int(H * 0.78), False, 75)
+    base = _dive_jelly(base, int(W * 0.75), int(H * 0.26))
+    base = _dive_jelly(base, int(W * 0.20), int(H * 0.66))
+    return base.convert("RGB")
+
+
+def _dive_render_saucer():
+    S = 2
+    SW, SH, CX, CY = 260, 96, 96, 48
+    img = _PILImage.new("RGBA", (SW * S, SH * S), (0, 0, 0, 0))
+    cx, cy = CX * S, CY * S
+    rx, ry = 34 * S, 15 * S
+    sh = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    _PILDraw.Draw(sh).ellipse([cx - rx, cy + 7 * S, cx + rx, cy + ry + 13 * S], fill=(0, 6, 20, 110))
+    img = _PILImage.alpha_composite(img, sh.filter(_PILFilter.GaussianBlur(6 * S)))
+    d = _PILDraw.Draw(img)
+    ax = cx + int(rx * 0.7)
+    d.line([(cx + 18 * S, cy + 4 * S), (ax + 14 * S, cy + 16 * S)], fill=_STEEL_DK, width=2 * S)
+    d.line([(ax + 14 * S, cy + 16 * S), (ax + 24 * S, cy + 12 * S)], fill=_STEEL_DK, width=2 * S)
+    d.line([(ax + 24 * S, cy + 12 * S), (ax + 30 * S, cy + 16 * S)], fill=_STEEL, width=S)
+    d.line([(ax + 24 * S, cy + 12 * S), (ax + 30 * S, cy + 8 * S)], fill=_STEEL, width=S)
+    bx = cx - int(rx * 0.86)
+    for oy in (-5, 5):
+        d.ellipse([bx - 7 * S, cy + oy * S - 5 * S, bx + 7 * S, cy + oy * S + 5 * S], fill=_STEEL_DK)
+        d.ellipse([bx - 4 * S, cy + oy * S - 3 * S, bx + 4 * S, cy + oy * S + 3 * S], fill=(40, 44, 48))
+    hull = _dive_shape_grad((rx * 2 + 4 * S, ry * 2 + 4 * S), _SA_HI, _SA_DK,
+                            lambda dd: dd.ellipse([2 * S, 2 * S, rx * 2 + 2 * S, ry * 2 + 2 * S], fill=255))
+    img.alpha_composite(hull, (cx - rx - 2 * S, cy - ry - 2 * S))
+    d = _PILDraw.Draw(img)
+    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=_SA_DK, width=S)
+    d.arc([cx - rx, cy - ry + 2 * S, cx + rx, cy + ry + 4 * S], 20, 160, fill=_SA_DK, width=2 * S)
+    d.line([(cx - rx + 4 * S, cy), (cx + rx - 4 * S, cy)], fill=_SA_YEL, width=max(1, int(S * 1.4)))
+    for k in range(-2, 3):
+        d.ellipse([cx + k * 10 * S - S, cy - int(ry * 0.3) - S, cx + k * 10 * S + S, cy - int(ry * 0.3) + S],
+                  fill=(255, 220, 190, 180))
+    dome = _dive_shape_grad((46 * S, 24 * S), (236, 250, 255), (150, 205, 225),
+                            lambda dd: dd.pieslice([0, 0, 46 * S, 28 * S], 180, 360, fill=255))
+    img.alpha_composite(dome, (cx - 23 * S, cy - 19 * S))
+    d = _PILDraw.Draw(img)
+    d.arc([cx - 23 * S, cy - 19 * S, cx + 23 * S, cy + 9 * S], 180, 360, fill=(230, 244, 250), width=S)
+    for ox in (-7, 8):
+        d.ellipse([cx + ox * S - 5 * S, cy - 10 * S, cx + ox * S + 5 * S, cy], fill=(64, 142, 174),
+                  outline=(240, 246, 248), width=S)
+        d.ellipse([cx + ox * S - 3 * S, cy - 9 * S, cx + ox * S - S, cy - 6 * S], fill=(200, 230, 240))
+    gl = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    _PILDraw.Draw(gl).ellipse([cx - 16 * S, cy - 16 * S, cx - 4 * S, cy - 8 * S], fill=(255, 255, 255, 210))
+    img = _PILImage.alpha_composite(img, gl.filter(_PILFilter.GaussianBlur(1.6 * S)))
+    hl = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    hd = _PILDraw.Draw(hl)
+    hd.polygon([(cx + 24 * S, cy - 3 * S), (cx + 96 * S, cy - 26 * S), (cx + 96 * S, cy + 26 * S),
+                (cx + 24 * S, cy + 7 * S)], fill=(255, 240, 175, 40))
+    hd.polygon([(cx + 24 * S, cy), (cx + 84 * S, cy - 11 * S), (cx + 84 * S, cy + 12 * S)], fill=(255, 246, 205, 55))
+    img = _PILImage.alpha_composite(hl.filter(_PILFilter.GaussianBlur(5 * S)), img)
+    return img.resize((SW, SH), _PILImage.LANCZOS), CX, CY
+
+
+def _dive_base_full():
+    global _DIVE_BASE_FULL
+    if _DIVE_BASE_FULL is None:
+        _DIVE_BASE_FULL = _dive_render_base()
+    return _DIVE_BASE_FULL
+
+
+def _dive_saucer():
+    global _DIVE_SAUCER
+    if _DIVE_SAUCER is None:
+        _DIVE_SAUCER = _dive_render_saucer()
+    return _DIVE_SAUCER
+
+
+class DiveVisual(ctk.CTkCanvas):
+    """Полноэкранная сцена погружения: блюдце «Дениз» медленно идёт по
+    диагонали, глубина = прогресс прошивки. Поверх — заголовок, %, ETA,
+    шкала, предупреждение и кнопки. Уважает «Уменьшить движение»."""
+
+    def __init__(self, master, page) -> None:
+        super().__init__(master, highlightthickness=0, bd=0, bg="#0b1c30")
+        self.page = page
+        self._run = False
+        self._depth = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self._bubbles = []
+        self._base_photo = None
+        self._base_size = (0, 0)
+        self._saucer_photo = None
+        self._sprite_cx = 0
+        self._sprite_cy = 0
+        self._outcome = None
+        self._title_text = ""
+        self._sub_text = ""
+        self._pct_text = ""
+        self._ids = {}
+        self._cancel_btn = None
+        self._details_btn = None
+        self._log_box = None
+        self._log_shown = False
+        self._building = False
+        self._built_size = None
+        self._resize_job = None
+        self.bind("<Configure>", self._on_resize)
+
+    # --- жизненный цикл ---
+    def begin(self, title: str) -> None:
+        self._outcome = None
+        self._depth = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self._bubbles = []
+        self._title_text = title
+        self._sub_text = tr("подготовка…", "preparing…")
+        self._pct_text = ""
+        self._built_size = None
+        self._run = True
+        # первый кадр — после простоя, чтобы страница успела получить размеры и
+        # не возникал каскад <Configure> (иначе цикл перерисовки подвисает)
+        self.after(30, self._kickoff)
+
+    def _kickoff(self) -> None:
+        if not self._run:
+            return
+        self._ensure_assets()
+        self._build()
+        if REDUCE_MOTION:
+            self._depth = self._target
+            self._redraw_dynamic()
+        else:
+            self._tick()
+
+    def hide(self) -> None:
+        self._run = False
+        self._log_shown = False
+        try:
+            self.delete("all")
+        except tk.TclError:
+            pass
+        self._cancel_btn = self._details_btn = self._log_box = None
+        self.place_forget()
+
+    def update_progress(self, overall: float, sub: str = "", pct: str = "") -> None:
+        self._target = max(self._target, max(0.0, min(1.0, overall)))
+        if sub:
+            self._sub_text = sub
+        self._pct_text = pct
+        self._apply_text()
+        if REDUCE_MOTION and self._run:
+            self._depth = self._target
+            self._redraw_dynamic()
+
+    def finish(self, outcome: str, title: str, sub: str) -> None:
+        self._outcome = outcome
+        self._title_text = title
+        self._sub_text = sub
+        self._pct_text = "100%" if outcome == "ok" else self._pct_text
+        if outcome == "ok":
+            self._target = 1.0
+        self._apply_text()
+        if self._run:
+            # предупреждение «не отключайте» после завершения неуместно
+            self._set_text("warn", "")
+            if self._cancel_btn is not None:
+                try:
+                    self._cancel_btn.configure(text=tr("Закрыть", "Close"), command=self.page._hide_dive)
+                except tk.TclError:
+                    pass
+            self._apply_veil()
+            if REDUCE_MOTION:
+                self._depth = self._target
+                self._redraw_dynamic()
+
+    # --- ресурсы и верстка ---
+    def _ensure_assets(self) -> None:
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if (w, h) != self._base_size or self._base_photo is None:
+            self._base_size = (w, h)
+            self._base_photo = _PILImageTk.PhotoImage(
+                _dive_base_full().resize((w, h), _PILImage.LANCZOS))
+        if self._saucer_photo is None:
+            spr, cx, cy = _dive_saucer()
+            self._saucer_photo = _PILImageTk.PhotoImage(spr)
+            self._sprite_cx, self._sprite_cy = cx, cy
+
+    def _font(self, size, bold=True):
+        return (UI_FONT, size, "bold" if bold else "normal")
+
+    def _text2(self, key, x, y, size, anchor, bold=True, fill="#FFFFFF"):
+        """Текст с мягкой тенью для читаемости поверх сцены."""
+        f = self._font(size, bold)
+        sh = self.create_text(x + 1, y + 2, text="", anchor=anchor, font=f,
+                              fill="#0A1420", tags=("ov",))
+        mn = self.create_text(x, y, text="", anchor=anchor, font=f, fill=fill, tags=("ov",))
+        self._ids[key] = (sh, mn)
+
+    def _build(self) -> None:
+        self._building = True
+        self.delete("all")
+        self._ids = {}
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        self._built_size = (w, h)
+        self.create_image(0, 0, image=self._base_photo, anchor="nw", tags=("base",))
+        self.create_image(-999, -999, image=self._saucer_photo, anchor="center", tags=("saucer",))
+        pad = 28
+        self._text2("title", pad, 22, 21, "nw")
+        self._text2("sub", pad, 54, 15, "nw", bold=False, fill="#E6EEF2")
+        self._text2("pct", w - pad, 18, 34, "ne")
+        # шкала прогресса
+        by = h - 74
+        self._bar_y = by
+        self.create_rectangle(pad, by, w - pad, by + 10, fill="#2b3a44", outline="", tags=("ov", "track"))
+        self._bar_fill = self.create_rectangle(pad, by, pad, by + 10, fill="#E06231",
+                                               outline="", tags=("ov", "fill"))
+        self._text2("warn", pad, h - 42, 14, "nw", bold=False, fill="#FFE6C8")
+        self._apply_text()
+        self._set_text("warn", tr("⚠  Не отключайте телефон и не выключайте компьютер до конца.",
+                                  "⚠  Do not disconnect the phone or turn off the computer until it finishes."))
+        # кнопки
+        self._cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.page.request_cancel)
+        self.create_window(w - pad, h - 36, window=self._cancel_btn, anchor="e", tags=("ov",))
+        self._details_btn = link_button(self, tr("Подробности ▾", "Details ▾"), self._toggle_log)
+        self.create_window(w - pad - 110, h - 36, window=self._details_btn, anchor="e", tags=("ov",))
+        self._log_shown = False
+        self._building = False
+
+    def _apply_text(self) -> None:
+        if not self._ids:
+            return
+        self._set_text("title", self._title_text)
+        self._set_text("sub", self._sub_text)
+        self._set_text("pct", self._pct_text)
+
+    def _set_text(self, key, text) -> None:
+        pair = self._ids.get(key)
+        if not pair:
+            return
+        for i in pair:
+            try:
+                self.itemconfigure(i, text=text)
+            except tk.TclError:
+                pass
+
+    def _apply_veil(self) -> None:
+        if self._outcome != "bad":
+            return
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        self.create_rectangle(0, 0, w, h, fill="#0A1420", outline="",
+                              stipple="gray50", tags=("veil",))
+        title = self._ids.get("title")
+        if title:
+            self.tag_lower("veil", title[0])
+
+    # --- анимация ---
+    def _tick(self) -> None:
+        if not self._run:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if ANIM_PAUSED:
+            self.after(250, self._tick)
+            return
+        self._depth += (self._target - self._depth) * 0.08
+        self._phase += 0.12
+        self._redraw_dynamic()
+        self.after(45, self._tick)
+
+    def _redraw_dynamic(self) -> None:
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        d = self._depth
+        x0, x1 = 0.14, 0.80
+        top, bot = 86.0, h - 104.0
+        sway = math.sin(self._phase * 1.3) * 6 if not REDUCE_MOTION else 0
+        bob = math.sin(self._phase * 1.0) * 4 if not REDUCE_MOTION else 0
+        sx = w * (x0 + (x1 - x0) * d) + sway
+        sy = top + (bot - top) * d + bob
+        try:
+            self.coords("saucer", sx, sy)
+            # шкала
+            pad = 28
+            fx = pad + (w - 2 * pad) * d
+            self.coords(self._bar_fill, pad, self._bar_y, max(pad, fx), self._bar_y + 10)
+        except (tk.TclError, AttributeError):
+            return
+        # пузырьки из сопла (сзади блюдца)
+        self.delete("bub")
+        if not REDUCE_MOTION:
+            bsx = sx - 30
+            if self._phase % 0.6 < 0.12:
+                self._bubbles.append([bsx, sy, 0.0, 1.0])
+            alive = []
+            for b in self._bubbles:
+                b[2] += 1
+                yy = b[1] - b[2] * 2.4
+                xx = b[0] + math.sin(b[2] * 0.3) * 3
+                a = max(0, 1 - b[2] / 40.0)
+                if a <= 0.02:
+                    continue
+                r = 1.4 + (b[2] % 3) * 0.7
+                col = "#DEF4FC"
+                self.create_oval(xx - r, yy - r, xx + r, yy + r, outline=col, width=1, tags=("bub",))
+                alive.append(b)
+            self._bubbles = alive
+        self.tag_raise("ov")
+
+    def _toggle_log(self) -> None:
+        self._log_shown = not self._log_shown
+        if self._log_shown:
+            w = max(2, self.winfo_width())
+            h = max(2, self.winfo_height())
+            if self._log_box is None:
+                self._log_box = ctk.CTkTextbox(self, font=mono(11), fg_color="#101c28",
+                                               text_color="#D6E2EA", corner_radius=8, border_width=0)
+            self._log_win = self.create_window(28, int(h * 0.44), window=self._log_box, anchor="nw",
+                                               width=w - 56, height=int(h * 0.34), tags=("ov",))
+            self._details_btn.configure(text=tr("Скрыть ▴", "Hide ▴"))
+        else:
+            if getattr(self, "_log_win", None) is not None:
+                self.delete(self._log_win)
+                self._log_win = None
+            self._details_btn.configure(text=tr("Подробности ▾", "Details ▾"))
+
+    def log_line(self, line: str) -> None:
+        if self._log_box is None:
+            return
+        try:
+            self._log_box.configure(state="normal")
+            self._log_box.insert("end", line + "\n")
+            self._log_box.see("end")
+        except tk.TclError:
+            pass
+
+    def _on_resize(self, _evt=None) -> None:
+        if not self._run or self._building:
+            return
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if (w, h) == self._built_size:
+            return
+        # устаканиваем размеры: перестраиваем один раз после паузы, а не на
+        # каждое промежуточное событие <Configure>
+        if self._resize_job is not None:
+            try:
+                self.after_cancel(self._resize_job)
+            except tk.TclError:
+                pass
+        self._resize_job = self.after(120, self._do_resize)
+
+    def _do_resize(self) -> None:
+        self._resize_job = None
+        if not self._run:
+            return
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if (w, h) == self._built_size:
+            return
+        self._ensure_assets()
+        self._build()
+        self._redraw_dynamic()
+
+
 def fmt_eta(sec: float) -> str:
     """Человекочитаемая оценка оставшегося времени: «~2 мин 10 с», «~45 с», «~1 ч 05 мин»."""
     sec = int(max(0, sec))
@@ -2260,6 +2756,8 @@ class FirmwarePage(ctk.CTkFrame):
         self.filter_text = ""
         self.busy = False
         self.cancel_requested = False
+        self._dive = None            # сцена погружения (создаётся при первой прошивке)
+        self._dive_active = False
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
@@ -2428,6 +2926,8 @@ class FirmwarePage(ctk.CTkFrame):
             self.banner.grid_remove()
 
     def write_log(self, line: str) -> None:
+        if self._dive_active and self._dive is not None:
+            self._dive.log_line(line)
         self.log.configure(state="normal")
         self.log.insert("end", line + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 2000:
@@ -2451,6 +2951,23 @@ class FirmwarePage(ctk.CTkFrame):
         self.prog_jelly.reset_mood()
         self.prog.grid_remove()
 
+    # --- сцена погружения (фон во время прошивки) ---
+    def _start_dive(self, title: str) -> None:
+        if self._dive is None:
+            self._dive = DiveVisual(self, self)
+        # создаётся последним в иерархии страницы, поэтому и так поверх сетки;
+        # lift() на CTkCanvas в некоторых сборках подвисает — не вызываем
+        self._dive.place(relx=0, rely=0, relwidth=1, relheight=1)
+        self._dive.begin(title)
+        self._dive_active = True
+
+    def _hide_dive(self) -> None:
+        if self.busy:
+            return
+        if self._dive is not None:
+            self._dive.hide()
+        self._dive_active = False
+
     def set_busy(self, busy: bool, title: str = "", outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
@@ -2463,6 +2980,10 @@ class FirmwarePage(ctk.CTkFrame):
             self._pct_shown = 0.0
             self._overall_shown = 0.0
             self._last_step = None
+            if _HAVE_JELLY_PIL:
+                self._start_dive(title)
+                return
+            # запасной путь без Pillow — прежняя карточка прогресса
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
             self.prog_pct.configure(text="")
@@ -2473,14 +2994,27 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
             self.prog_jelly.start()
-        elif outcome == "ok":
-            # успех: медуза радуется, карточка задерживается на пару секунд
+            return
+        if self._dive_active and self._dive is not None:
+            # завершение на сцене погружения
+            if outcome == "ok":
+                self._dive.finish("ok", tr("Готово — iOS установлена", "Done — iOS installed"),
+                                  tr("Можно отключать устройство.", "You can disconnect the device."))
+                self.after(4500, self._hide_dive)
+            elif outcome == "bad":
+                self._dive.finish("bad", tr("Прошивка прервана", "Flashing interrupted"),
+                                  tr("Не удалось завершить — смотрите журнал.",
+                                     "Could not finish — see the log."))
+                self.after(6000, self._hide_dive)
+            else:
+                self._hide_dive()
+            return
+        if outcome == "ok":
             self.prog_bar.set(1.0)
             self.prog_pct.configure(text="100%")
             self.prog_jelly.celebrate()
             self.after(4500, self._hide_prog)
         elif outcome == "bad":
-            # ошибка: медуза поникает
             self.prog_jelly.droop()
             self.after(5000, self._hide_prog)
         else:
@@ -3023,25 +3557,30 @@ class FirmwarePage(ctk.CTkFrame):
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
-        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
         # полоса только растёт: внеочередные/повторные события не дёргают её назад
         shown = max(getattr(self, "_overall_shown", 0.0), ev.overall)
         self._overall_shown = shown
+        step_changed = ev.step_name != getattr(self, "_last_step", None)
+        if step_changed:
+            self._last_step = ev.step_name
+        sub = f"{ev.step_name} — {ev.step_fraction * 100:.0f}%"
+        eta = self._eta_text(ev.overall)
+        if eta:
+            sub += "   ·   " + eta
+        if self._dive_active and self._dive is not None:
+            self._dive.update_progress(shown, sub, f"{shown * 100:.0f}%")
+            return
+        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
         ease_bar(self.prog_bar, shown)
         target = shown * 100
         ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
         self._pct_shown = target
         # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
-        if ev.step_name != getattr(self, "_last_step", None):
-            self._last_step = ev.step_name
+        if step_changed:
             self.prog_jelly.bump(0.6)   # новый этап — рывок поэнергичнее
             box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
             tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
                   done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
-        sub = f"{ev.step_name} — {ev.step_fraction * 100:.0f}%"
-        eta = self._eta_text(ev.overall)
-        if eta:
-            sub += "   ·   " + eta
         self.prog_sub.configure(text=sub)
 
     def _eta_text(self, overall: float) -> str:
