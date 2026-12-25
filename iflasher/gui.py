@@ -1016,6 +1016,20 @@ class DiveVisual(ctk.CTkCanvas):
             self._base_size = (w, h)
             # скруглённые углы + рамка, чтобы сцена читалась как карточка в общем стиле
             scaled = _dive_base_full().resize((w, h), _PILImage.LANCZOS).convert("RGBA")
+            # мягкое затемнение сверху и снизу — «подушка» под надписи, чтобы текст
+            # читался поверх сцены, а середина со сценой оставалась светлой
+            scrim = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
+            sd = _PILDraw.Draw(scrim)
+            th = min(62, h // 2)
+            for yy in range(th):
+                t = yy / max(1, th - 1)
+                sd.line([(0, yy), (w, yy)], fill=(6, 16, 34, int(155 * (1 - t) ** 1.5)))
+            bh = min(56, h // 2)
+            for yy in range(bh):
+                t = yy / max(1, bh - 1)
+                y = h - bh + yy
+                sd.line([(0, y), (w, y)], fill=(4, 12, 28, int(170 * t ** 1.3)))
+            scaled = _PILImage.alpha_composite(scaled, scrim)
             rad = 14
             mask = _PILImage.new("L", (w, h), 0)
             _PILDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=rad, fill=255)
