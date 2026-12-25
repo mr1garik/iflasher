@@ -1008,40 +1008,36 @@ class DiveVisual(ctk.CTkCanvas):
                 self._depth = self._target
                 self._redraw_dynamic()
 
-    # --- ресурсы и верстка ---
-    def _ensure_assets(self) -> None:
+    # --- геометрия: чистые полосы сверху/снизу, картинка-сцена в середине ---
+    _HEAD_H = 46   # полоса с заголовком и процентом
+    _FOOT_H = 40   # полоса со шкалой, подписью/предупреждением и кнопками
+
+    def _scene_rect(self):
         w = max(2, self.winfo_width())
         h = max(2, self.winfo_height())
-        if (w, h) != self._base_size or self._base_photo is None:
-            self._base_size = (w, h)
-            # скруглённые углы + рамка, чтобы сцена читалась как карточка в общем стиле
-            scaled = _dive_base_full().resize((w, h), _PILImage.LANCZOS).convert("RGBA")
-            # мягкое затемнение сверху и снизу — «подушка» под надписи, чтобы текст
-            # читался поверх сцены, а середина со сценой оставалась светлой
-            scrim = _PILImage.new("RGBA", (w, h), (0, 0, 0, 0))
-            sd = _PILDraw.Draw(scrim)
-            th = min(62, h // 2)
-            for yy in range(th):
-                t = yy / max(1, th - 1)
-                sd.line([(0, yy), (w, yy)], fill=(6, 16, 34, int(155 * (1 - t) ** 1.5)))
-            bh = min(56, h // 2)
-            for yy in range(bh):
-                t = yy / max(1, bh - 1)
-                y = h - bh + yy
-                sd.line([(0, y), (w, y)], fill=(4, 12, 28, int(170 * t ** 1.3)))
-            scaled = _PILImage.alpha_composite(scaled, scrim)
-            rad = 14
-            mask = _PILImage.new("L", (w, h), 0)
-            _PILDraw.Draw(mask).rounded_rectangle([0, 0, w - 1, h - 1], radius=rad, fill=255)
-            bg = _PILImage.new("RGBA", (w, h), _rgb(BG) + (255,))
+        y0 = self._HEAD_H
+        sh = max(2, h - self._HEAD_H - self._FOOT_H)
+        return 0, y0, w, sh
+
+    # --- ресурсы и верстка ---
+    def _ensure_assets(self) -> None:
+        _, y0, sw, sh = self._scene_rect()
+        if (sw, sh) != self._base_size or self._base_photo is None:
+            self._base_size = (sw, sh)
+            # чистая сцена без надписей: скруглённые углы + рамка, фон карточки под углами
+            scaled = _dive_base_full().resize((sw, sh), _PILImage.LANCZOS).convert("RGBA")
+            rad = 12
+            mask = _PILImage.new("L", (sw, sh), 0)
+            _PILDraw.Draw(mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=rad, fill=255)
+            bg = _PILImage.new("RGBA", (sw, sh), _rgb(CARD) + (255,))
             out = _PILImage.composite(scaled, bg, mask)
-            _PILDraw.Draw(out).rounded_rectangle([0, 0, w - 1, h - 1], radius=rad,
+            _PILDraw.Draw(out).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=rad,
                                                  outline=_rgb(BORDER), width=1)
             self._base_photo = _PILImageTk.PhotoImage(out.convert("RGB"))
-            try:
-                self.configure(bg=_resolve(BG))
-            except tk.TclError:
-                pass
+        try:
+            self.configure(bg=_resolve(CARD))
+        except tk.TclError:
+            pass
         if self._saucer_photo is None:
             spr, cx, cy = _dive_saucer()
             self._saucer_photo = _PILImageTk.PhotoImage(spr)
@@ -1050,13 +1046,11 @@ class DiveVisual(ctk.CTkCanvas):
     def _font(self, size, bold=True):
         return (UI_FONT, size, "bold" if bold else "normal")
 
-    def _text2(self, key, x, y, size, anchor, bold=True, fill="#FFFFFF"):
-        """Текст с мягкой тенью для читаемости поверх сцены."""
+    def _text(self, key, x, y, size, anchor, bold=True, fill=None):
+        """Текст на фоне карточки (вне картинки)."""
         f = self._font(size, bold)
-        sh = self.create_text(x + 1, y + 2, text="", anchor=anchor, font=f,
-                              fill="#0A1420", tags=("ov",))
-        mn = self.create_text(x, y, text="", anchor=anchor, font=f, fill=fill, tags=("ov",))
-        self._ids[key] = (sh, mn)
+        col = fill if fill is not None else _resolve(TEXT)
+        self._ids[key] = (self.create_text(x, y, text="", anchor=anchor, font=f, fill=col),)
 
     def _build(self) -> None:
         self._building = True
@@ -1065,27 +1059,32 @@ class DiveVisual(ctk.CTkCanvas):
         w = max(2, self.winfo_width())
         h = max(2, self.winfo_height())
         self._built_size = (w, h)
-        self.create_image(0, 0, image=self._base_photo, anchor="nw", tags=("base",))
-        self.create_image(-999, -999, image=self._saucer_photo, anchor="center", tags=("saucer",))
+        _, y0, sw, sh = self._scene_rect()
         pad = 20
-        self._text2("title", pad, 8, 15, "nw")
-        self._text2("sub", pad, 28, 11, "nw", bold=False, fill="#E6EEF2")
-        self._text2("pct", w - pad, 6, 21, "ne")
-        # шкала прогресса
-        by = h - 30
+        warm = _resolve(("#9A6A1E", "#D8A24A"))
+        # --- картинка-сцена (середина) ---
+        self.create_image(0, y0, image=self._base_photo, anchor="nw", tags=("base",))
+        self.create_image(-999, -999, image=self._saucer_photo, anchor="center", tags=("saucer",))
+        # --- верхняя полоса ---
+        self._text("title", pad, 9, 16, "nw", fill=_resolve(TEXT))
+        self._text("sub", pad, 30, 11, "nw", bold=False, fill=_resolve(MUTED))
+        self._text("pct", w - pad, 11, 22, "ne", fill=_resolve(ACCENT))
+        # --- нижняя полоса ---
+        by = h - self._FOOT_H + 6
         self._bar_y = by
-        self.create_rectangle(pad, by, w - pad, by + 6, fill="#2b3a44", outline="", tags=("ov", "track"))
-        self._bar_fill = self.create_rectangle(pad, by, pad, by + 6, fill="#E06231",
-                                               outline="", tags=("ov", "fill"))
-        self._text2("warn", pad, h - 17, 10, "nw", bold=False, fill="#FFE6C8")
+        self.create_rectangle(pad, by, w - pad, by + 6, fill=_resolve(BORDER),
+                              outline="", tags=("track",))
+        self._bar_fill = self.create_rectangle(pad, by, pad, by + 6, fill=_resolve(ACCENT),
+                                               outline="", tags=("fill",))
+        self._text("warn", pad, h - 15, 10, "w", bold=False, fill=warm)
         self._apply_text()
         self._set_text("warn", tr("⚠  Не отключайте телефон и не выключайте компьютер до конца.",
                                   "⚠  Do not disconnect the phone or turn off the computer until it finishes."))
         # кнопки
         self._cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.page.request_cancel)
-        self.create_window(w - pad, h - 13, window=self._cancel_btn, anchor="e", tags=("ov",))
+        self.create_window(w - pad, h - 15, window=self._cancel_btn, anchor="e")
         self._details_btn = link_button(self, tr("Подробности ▾", "Details ▾"), self._toggle_log)
-        self.create_window(w - pad - 104, h - 13, window=self._details_btn, anchor="e", tags=("ov",))
+        self.create_window(w - pad - 104, h - 15, window=self._details_btn, anchor="e")
         self._log_shown = False
         self._building = False
 
@@ -1109,13 +1108,10 @@ class DiveVisual(ctk.CTkCanvas):
     def _apply_veil(self) -> None:
         if self._outcome != "bad":
             return
-        w = max(2, self.winfo_width())
-        h = max(2, self.winfo_height())
-        self.create_rectangle(0, 0, w, h, fill="#0A1420", outline="",
+        # затемняем только картинку-сцену, надписи на полосах остаются чистыми
+        _, y0, sw, sh = self._scene_rect()
+        self.create_rectangle(1, y0 + 1, sw - 1, y0 + sh - 1, fill="#0A1420", outline="",
                               stipple="gray50", tags=("veil",))
-        title = self._ids.get("title")
-        if title:
-            self.tag_lower("veil", title[0])
 
     # --- анимация ---
     def _tick(self) -> None:
@@ -1136,23 +1132,23 @@ class DiveVisual(ctk.CTkCanvas):
 
     def _redraw_dynamic(self) -> None:
         w = max(2, self.winfo_width())
-        h = max(2, self.winfo_height())
+        _, y0, sw, sh = self._scene_rect()
         d = self._depth
         x0, x1 = 0.14, 0.86
-        top, bot = 38.0, h - 56.0
+        top, bot = y0 + 26.0, y0 + sh - 26.0
         sway = math.sin(self._phase * 1.3) * 6 if not REDUCE_MOTION else 0
         bob = math.sin(self._phase * 1.0) * 4 if not REDUCE_MOTION else 0
-        sx = w * (x0 + (x1 - x0) * d) + sway
+        sx = sw * (x0 + (x1 - x0) * d) + sway
         sy = top + (bot - top) * d + bob
         try:
             self.coords("saucer", sx, sy)
             # шкала
-            pad = 28
+            pad = 20
             fx = pad + (w - 2 * pad) * d
-            self.coords(self._bar_fill, pad, self._bar_y, max(pad, fx), self._bar_y + 10)
+            self.coords(self._bar_fill, pad, self._bar_y, max(pad, fx), self._bar_y + 6)
         except (tk.TclError, AttributeError):
             return
-        # пузырьки из сопла (сзади блюдца)
+        # пузырьки из сопла (сзади блюдца), в пределах картинки
         self.delete("bub")
         if not REDUCE_MOTION:
             bsx = sx - 30
@@ -1166,12 +1162,13 @@ class DiveVisual(ctk.CTkCanvas):
                 a = max(0, 1 - b[2] / 40.0)
                 if a <= 0.02:
                     continue
+                if yy <= y0 + 3:          # не вылезать за картинку в верхнюю полосу
+                    continue
                 r = 1.4 + (b[2] % 3) * 0.7
-                col = "#DEF4FC"
-                self.create_oval(xx - r, yy - r, xx + r, yy + r, outline=col, width=1, tags=("bub",))
+                self.create_oval(xx - r, yy - r, xx + r, yy + r, outline="#DEF4FC", width=1, tags=("bub",))
                 alive.append(b)
             self._bubbles = alive
-        self.tag_raise("ov")
+        self.tag_raise("veil")
 
     def _toggle_log(self) -> None:
         self._log_shown = not self._log_shown
@@ -2981,7 +2978,7 @@ class FirmwarePage(ctk.CTkFrame):
         if self._dive is None:
             self._dive = DiveVisual(self, self)
         # компактная карточка снизу (не на всё окно) — список прошивок остаётся виден
-        self._dive.configure(height=150)
+        self._dive.configure(height=180)
         self._dive.grid(row=7, column=0, sticky="ew", pady=(10, 14))
         self._dive.begin(title)
         self._dive_active = True
