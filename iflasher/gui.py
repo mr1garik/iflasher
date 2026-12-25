@@ -793,7 +793,7 @@ def _dive_calypso(img, sy):
     return _PILImage.alpha_composite(img, ov)
 
 
-def _dive_render_base(w=1120, h=760):
+def _dive_render_base(w=1120, h=360):
     import random as _r
     W, H = w, h
     base = _dive_vgrad(W, H, _DIVE_TOP, _DIVE_BOT, 1.3).convert("RGBA")
@@ -976,7 +976,6 @@ class DiveVisual(ctk.CTkCanvas):
         except tk.TclError:
             pass
         self._cancel_btn = self._details_btn = self._log_box = None
-        self.place_forget()
 
     def update_progress(self, overall: float, sub: str = "", pct: str = "") -> None:
         self._target = max(self._target, max(0.0, min(1.0, overall)))
@@ -1113,8 +1112,8 @@ class DiveVisual(ctk.CTkCanvas):
         w = max(2, self.winfo_width())
         h = max(2, self.winfo_height())
         d = self._depth
-        x0, x1 = 0.14, 0.80
-        top, bot = 86.0, h - 104.0
+        x0, x1 = 0.14, 0.84
+        top, bot = 70.0, h - 112.0
         sway = math.sin(self._phase * 1.3) * 6 if not REDUCE_MOTION else 0
         bob = math.sin(self._phase * 1.0) * 4 if not REDUCE_MOTION else 0
         sx = w * (x0 + (x1 - x0) * d) + sway
@@ -2955,9 +2954,9 @@ class FirmwarePage(ctk.CTkFrame):
     def _start_dive(self, title: str) -> None:
         if self._dive is None:
             self._dive = DiveVisual(self, self)
-        # создаётся последним в иерархии страницы, поэтому и так поверх сетки;
-        # lift() на CTkCanvas в некоторых сборках подвисает — не вызываем
-        self._dive.place(relx=0, rely=0, relwidth=1, relheight=1)
+        # компактная карточка снизу (не на всё окно) — список прошивок остаётся виден
+        self._dive.configure(height=320)
+        self._dive.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self._dive.begin(title)
         self._dive_active = True
 
@@ -2966,6 +2965,7 @@ class FirmwarePage(ctk.CTkFrame):
             return
         if self._dive is not None:
             self._dive.hide()
+            self._dive.grid_remove()
         self._dive_active = False
 
     def set_busy(self, busy: bool, title: str = "", outcome: str = "") -> None:
