@@ -793,7 +793,7 @@ def _dive_calypso(img, sy):
     return _PILImage.alpha_composite(img, ov)
 
 
-def _dive_render_base(w=1120, h=250):
+def _dive_render_base(w=1120, h=190):
     import random as _r
     W, H = w, h
     base = _dive_vgrad(W, H, _DIVE_TOP, _DIVE_BOT, 1.3).convert("RGBA")
@@ -1041,25 +1041,25 @@ class DiveVisual(ctk.CTkCanvas):
         self._built_size = (w, h)
         self.create_image(0, 0, image=self._base_photo, anchor="nw", tags=("base",))
         self.create_image(-999, -999, image=self._saucer_photo, anchor="center", tags=("saucer",))
-        pad = 24
-        self._text2("title", pad, 14, 18, "nw")
-        self._text2("sub", pad, 40, 13, "nw", bold=False, fill="#E6EEF2")
-        self._text2("pct", w - pad, 10, 27, "ne")
+        pad = 22
+        self._text2("title", pad, 9, 16, "nw")
+        self._text2("sub", pad, 31, 12, "nw", bold=False, fill="#E6EEF2")
+        self._text2("pct", w - pad, 7, 23, "ne")
         # шкала прогресса
-        by = h - 44
+        by = h - 32
         self._bar_y = by
-        self.create_rectangle(pad, by, w - pad, by + 8, fill="#2b3a44", outline="", tags=("ov", "track"))
-        self._bar_fill = self.create_rectangle(pad, by, pad, by + 8, fill="#E06231",
+        self.create_rectangle(pad, by, w - pad, by + 7, fill="#2b3a44", outline="", tags=("ov", "track"))
+        self._bar_fill = self.create_rectangle(pad, by, pad, by + 7, fill="#E06231",
                                                outline="", tags=("ov", "fill"))
-        self._text2("warn", pad, h - 28, 12, "nw", bold=False, fill="#FFE6C8")
+        self._text2("warn", pad, h - 19, 11, "nw", bold=False, fill="#FFE6C8")
         self._apply_text()
         self._set_text("warn", tr("⚠  Не отключайте телефон и не выключайте компьютер до конца.",
                                   "⚠  Do not disconnect the phone or turn off the computer until it finishes."))
         # кнопки
         self._cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.page.request_cancel)
-        self.create_window(w - pad, h - 22, window=self._cancel_btn, anchor="e", tags=("ov",))
+        self.create_window(w - pad, h - 15, window=self._cancel_btn, anchor="e", tags=("ov",))
         self._details_btn = link_button(self, tr("Подробности ▾", "Details ▾"), self._toggle_log)
-        self.create_window(w - pad - 104, h - 22, window=self._details_btn, anchor="e", tags=("ov",))
+        self.create_window(w - pad - 104, h - 15, window=self._details_btn, anchor="e", tags=("ov",))
         self._log_shown = False
         self._building = False
 
@@ -1112,8 +1112,8 @@ class DiveVisual(ctk.CTkCanvas):
         w = max(2, self.winfo_width())
         h = max(2, self.winfo_height())
         d = self._depth
-        x0, x1 = 0.14, 0.84
-        top, bot = 52.0, h - 66.0
+        x0, x1 = 0.14, 0.86
+        top, bot = 42.0, h - 48.0
         sway = math.sin(self._phase * 1.3) * 6 if not REDUCE_MOTION else 0
         bob = math.sin(self._phase * 1.0) * 4 if not REDUCE_MOTION else 0
         sx = w * (x0 + (x1 - x0) * d) + sway
@@ -2955,7 +2955,7 @@ class FirmwarePage(ctk.CTkFrame):
         if self._dive is None:
             self._dive = DiveVisual(self, self)
         # компактная карточка снизу (не на всё окно) — список прошивок остаётся виден
-        self._dive.configure(height=230)
+        self._dive.configure(height=170)
         self._dive.grid(row=7, column=0, sticky="ew", pady=(10, 0))
         self._dive.begin(title)
         self._dive_active = True
