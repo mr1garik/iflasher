@@ -2266,7 +2266,7 @@ class KVTable(Card):
 
 class DevicePage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -2278,15 +2278,17 @@ class DevicePage(ctk.CTkFrame):
         # Строка-распорка снизу забирает лишнюю высоту окна, поэтому карточка
         # телефона сжимается по содержимому, а кнопки остаются сразу под телефоном
         # (не уезжают к низу и не прячутся на маленьком окне).
-        left.grid_rowconfigure(1, weight=1)
+        left.grid_rowconfigure(0, weight=1)
         # карточка телефона: устройство, память и кнопки действий — всё вместе,
         # чтобы кнопки были прямо у телефона, а не отрывались вниз
         hero = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=12)
-        hero.grid(row=0, column=0, sticky="new", padx=10, pady=10)
+        hero.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         hero.grid_columnconfigure(0, weight=1)
+        # телефон — по центру верхней части, описание и кнопки — внизу карточки
+        hero.grid_rowconfigure(0, weight=1)
         self.phone = PhoneVisual(hero)
         self.phone.grid(row=0, column=0, pady=(18, 10))
-        self.name = ctk.CTkLabel(hero, text="—", font=font(18, True), text_color=TEXT)
+        self.name = ctk.CTkLabel(hero, text=tr("Нет устройства", "No device"), font=font(18, True), text_color=TEXT)
         self.name.grid(row=1, column=0, padx=16)
         self.model = ctk.CTkLabel(hero, text="", font=font(12), text_color=MUTED)
         self.model.grid(row=2, column=0, padx=16, pady=(2, 10))
@@ -2460,7 +2462,7 @@ class DevicePage(ctk.CTkFrame):
         ctk.CTkLabel(head, text=tr("С чего начать", "Getting started"), font=font(20, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
         # спокойная медуза-маскот: пустой экран «дышит», пока телефон не подключён
-        self.welcome_jelly = JellyfishVisual(head, size=48, bg=_resolve(BG))
+        self.welcome_jelly = JellyfishVisual(head, size=48, bg=BG)
         self.welcome_jelly.grid(row=0, column=1, sticky="e", padx=(8, 2))
         self.welcome_jelly.set_calm(True)
         self.welcome_jelly.start()
@@ -2759,7 +2761,7 @@ def _smooth_byte_rate(owner, what: str, done: int) -> float:
 
 class FirmwarePage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.cfg = app.cfg
         self.library: list[IpswInfo] = []
@@ -4497,7 +4499,7 @@ class DownloadCenter(ctk.CTkToplevel):
 
 class BatteryPage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.bg = app.bg
         self.last_report: Optional[BatteryReport] = None
@@ -5074,7 +5076,7 @@ class MultiRow(Card):
 
 class MultiPage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.bg = app.bg
         self.devices: list[DeviceState] = []
@@ -5626,7 +5628,7 @@ class FlashPage(ctk.CTkFrame):
     MULTI = "multi"
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -5680,7 +5682,7 @@ class SettingsPage(ctk.CTkFrame):
     """Вкладка «Настройки»: параметры программы + блок «О программе»."""
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.cfg = app.cfg
         self.grid_columnconfigure(0, weight=1)
@@ -6178,7 +6180,7 @@ class HistoryPage(ctk.CTkFrame):
     """Журнал выполненных прошивок: дата, устройство, версия, режим, результат."""
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
