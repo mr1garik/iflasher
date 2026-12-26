@@ -6867,58 +6867,17 @@ class App(ctk.CTk):
         self.after(60, self._tune_titlebar_mac)
 
     def _tune_titlebar_mac(self) -> None:
-        """macOS: прозрачный системный заголовок + содержимое под «светофором».
+        """macOS: оставляем обычный нативный заголовок.
 
-        Верхняя панель приложения занимает всю ширину окна от самого верха,
-        а кнопки закрыть/свернуть/развернуть лежат поверх неё — вместо отдельной
-        серой полосы. Всё best-effort: если Cocoa недоступен — остаётся обычный
-        нативный заголовок, окно не ломается.
+        Раньше здесь через Cocoa включался «единый» прозрачный заголовок
+        (NSWindow.setStyleMask с FullSizeContentView). На свежих macOS это
+        приводило к фатальному падению: смена стиля окна синхронно меняет размер
+        контента и из обработчика таймера `after` повторно входит в Tcl/Tk
+        (setStyleMask → setFrameSize → <Configure> → PythonCmd), а интерпретатор
+        Python при этом падает с abort. Косметическая фича того не стоит —
+        оставляем стандартный заголовок, окно работает стабильно.
         """
-        if sys.platform != "darwin":
-            return
-        try:
-            from AppKit import NSWindowStyleMaskFullSizeContentView  # type: ignore
-            self.update_idletasks()
-            win = self._ns_window()
-            if win is None:
-                return
-            win.setTitlebarAppearsTransparent_(True)
-            win.setTitleVisibility_(1)  # NSWindowTitleHidden
-            win.setStyleMask_(win.styleMask() | NSWindowStyleMaskFullSizeContentView)
-            try:  # заголовок под тему, чтобы «светофор» был контрастным
-                from AppKit import (NSAppearance, NSAppearanceNameDarkAqua,  # type: ignore
-                                    NSAppearanceNameAqua)
-                dark = ctk.get_appearance_mode() == "Dark"
-                name = NSAppearanceNameDarkAqua if dark else NSAppearanceNameAqua
-                win.setAppearance_(NSAppearance.appearanceNamed_(name))
-            except Exception:  # noqa: BLE001
-                pass
-            # освобождаем слева место под кнопки «светофора»
-            self._mac_unified = True
-            if getattr(self, "logo", None) is not None:
-                try:
-                    self.logo.pack_configure(padx=(84, 6))
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001
-            # Cocoa недоступен (например, не установлен pyobjc) — оставляем как есть
-            self._mac_unified = False
-
-    def _ns_window(self):
-        """Находит NSWindow нашего Tk-окна (best-effort, только macOS)."""
-        try:
-            from AppKit import NSApp  # type: ignore
-            app = NSApp()
-            if app is None:
-                return None
-            wins = list(app.windows() or [])
-            # видимое, с заголовком — это наше главное окно
-            for w in wins:
-                if w.isVisible() and w.title() is not None:
-                    return w
-            return wins[0] if wins else None
-        except Exception:  # noqa: BLE001
-            return None
+        self._mac_unified = False
 
     def _refresh_canvases(self, widget=None) -> None:
         widget = widget or self

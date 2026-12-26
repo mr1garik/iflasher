@@ -139,6 +139,16 @@ jobs:
             --hidden-import AppKit --hidden-import objc \
             --add-data "bin/macos:bin/macos" \
             --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
+      - name: Версия в Info.plist
+        run: |
+          # PyInstaller сам не проставляет версию бандла (иначе 0.0.0).
+          # Пишем её ДО подписи, чтобы подпись покрыла изменённый plist.
+          PL=dist/iFlasher.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${{ needs.version.outputs.version }}" "$PL" \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string ${{ needs.version.outputs.version }}" "$PL"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${{ needs.version.outputs.version }}" "$PL" \
+            || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string ${{ needs.version.outputs.version }}" "$PL"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PL"
       - name: Импорт сертификата подписи
         if: env.APPLE_CERT_P12 != ''
         run: |
