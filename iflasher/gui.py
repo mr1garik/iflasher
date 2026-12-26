@@ -43,16 +43,18 @@ from iflasher.battery import (BatteryReport, Finding, HEALTH_MISMATCH_THRESHOLD,
                               battery_profile, calibration_guide, compare_replacement, pairing_state,
                               repair_guide, replacement_guide)
 from iflasher import history
+from iflasher import errlog
 from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library, version_tuple
 from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
 from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
-                              clear_cache, detect_device, dfu_guide, enter_recovery, exit_recovery, find_tool,
-                              is_cached, list_devices, preflight, run_flash, run_flash_plans)
+                              clear_cache, detect_device, dfu_guide, driver_status, enter_recovery,
+                              exit_recovery, find_tool, is_cached, list_devices, preflight, run_flash,
+                              run_flash_plans)
 from iflasher.storage import human_size, library_warnings
-from iflasher.update import (RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
+from iflasher.update import (ISSUES_NEW, RELEASES_PAGE, UpdateError, UpdateInfo, can_self_update, check_for_update,
                              install_update)
 
 CONFIG = Path.home() / ".iflasher.json"
@@ -95,7 +97,13 @@ OTHER_PROJECTS = [
     ("iActivator",
      "Активация и обслуживание iPhone",
      "iPhone activation & servicing",
-     "https://github.com/mr1garik/iActivator"),
+     "https://github.com/mr1garik/iActivator",
+     "proj_iactivator.png"),
+    ("iOS Panic Reader",
+     "Чтение и разбор panic-логов iOS",
+     "Read & decode iOS panic logs",
+     "https://github.com/mr1garik/ios-panic-reader",
+     "proj_panicreader.png"),
 ]
 
 
@@ -104,6 +112,7 @@ BG = ("#F6F4F1", "#1A1613")
 SIDEBAR = ("#EFEAE3", "#221D19")
 CARD = ("#FFFFFF", "#26211D")
 BORDER = ("#ECE6DE", "#352E28")
+SHADOW = ("#E2DACF", "#0F0C0A")            # мягкая тень под карточками (имитация)
 DIVIDER = ("#E4DCD1", "#39322B")           # разделитель на карточке — заметнее BORDER
 TEXT = ("#211C18", "#F3EEE9")
 MUTED = ("#5F574F", "#A69B90")            # вторичный текст, контрастнее для читаемости
@@ -699,6 +708,524 @@ class JellyfishVisual(ctk.CTkCanvas):
         self.create_image(S / 2, S / 2, image=self._photo)
 
 
+# ---------- сцена «Погружение Кусто» (фон экрана прошивки) ----------
+_DIVE_TOP = (150, 206, 210)
+_DIVE_BOT = (5, 17, 38)
+_SA_ACC = (226, 99, 50)
+_SA_DK = (168, 62, 26)
+_SA_HI = (247, 163, 108)
+_SA_YEL = (236, 178, 74)
+_STEEL = (208, 212, 216)
+_STEEL_DK = (150, 156, 162)
+_DIVE_BASE_FULL = None   # кэш фоновой сцены (рисуется один раз)
+_DIVE_SAUCER = None      # кэш спрайта блюдца: (PIL, cx, cy)
+
+
+def _dive_lerp(a, b, t):
+    return tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(len(a)))
+
+
+def _dive_vgrad(w, h, top, bot, power=1.0):
+    col = _PILImage.new("RGB", (1, h))
+    px = col.load()
+    for y in range(h):
+        px[0, y] = _dive_lerp(top, bot, (y / max(1, h - 1)) ** power)
+    return col.resize((w, h))
+
+
+def _dive_shape_grad(size, top, bot, drawshape):
+    g = _dive_vgrad(size[0], size[1], top, bot).convert("RGBA")
+    m = _PILImage.new("L", size, 0)
+    drawshape(_PILDraw.Draw(m))
+    g.putalpha(m)
+    return g
+
+
+def _dive_fish(img, cx, cy, flip, a=130, col=(70, 100, 120)):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    s = -1 if flip else 1
+    bl = 11
+    d.ellipse([cx - bl, cy - bl * 0.42, cx + bl, cy + bl * 0.42], fill=(*col, a))
+    d.polygon([(cx - s * bl, cy), (cx - s * bl * 1.7, cy - bl * 0.55),
+               (cx - s * bl * 1.7, cy + bl * 0.55)], fill=(*col, a))
+    d.polygon([(cx + s * bl * 0.1, cy - bl * 0.3), (cx + s * bl * 0.4, cy - bl * 0.8),
+               (cx + s * bl * 0.5, cy - bl * 0.3)], fill=(*col, a))
+    ex0, ex1 = sorted([cx + s * bl * 0.45, cx + s * bl * 0.62])
+    d.ellipse([ex0, cy - bl * 0.14, ex1, cy + bl * 0.03], fill=(240, 244, 248, a))
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_jelly(img, cx, cy):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    rx, ry = 17, 15
+    dome = _dive_shape_grad((rx * 2, ry * 2 + 4), (255, 226, 214, 235), (226, 150, 122, 180),
+                            lambda dd: dd.pieslice([0, 0, rx * 2, ry * 2], 180, 360, fill=235))
+    ov.alpha_composite(dome, (cx - rx, cy - ry))
+    d.arc([cx - rx + 2, cy - ry, cx + rx - 2, cy + ry - 2], 185, 355, fill=(255, 240, 232, 150), width=1)
+    for k in range(6):
+        tx = cx - rx + int((k + 0.5) / 6 * 2 * rx)
+        pts = [(tx, cy)]
+        for seg in range(1, 7):
+            pts.append((tx + int(math.sin(k + seg * 0.5) * 2.6), cy + seg * 5))
+        d.line(pts, fill=(240, 176, 156, 190), width=1, joint="curve")
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_calypso(img, sy):
+    ov = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    d = _PILDraw.Draw(ov)
+    cx = int(img.size[0] * 0.52)
+    y = sy
+    hull = _dive_shape_grad((92, 16), (250, 250, 248), (214, 216, 218),
+                            lambda dd: dd.polygon([(2, 0), (88, 0), (78, 13), (10, 13)], fill=255))
+    ov.alpha_composite(hull, (cx - 46, y - 2))
+    d.rectangle([cx - 46, y - 5, cx + 42, y - 2], fill=_SA_ACC)
+    d.rounded_rectangle([cx - 24, y - 16, cx + 2, y - 5], 3, fill=(252, 252, 252))
+    for ix in (-20, -13):
+        d.rectangle([cx + ix, y - 13, cx + ix + 4, y - 9], fill=(198, 235, 246))
+    d.line([(cx + 16, y - 5), (cx + 10, y - 28)], fill=_STEEL_DK, width=2)
+    d.line([(cx + 28, y - 5), (cx + 10, y - 28)], fill=_STEEL_DK, width=2)
+    d.line([(cx + 10, y - 28), (cx + 34, y - 10)], fill=_STEEL_DK, width=1)
+    d.line([(cx - 24, y - 16), (cx - 24, y - 30)], fill=(205, 205, 205), width=1)
+    d.polygon([(cx - 24, y - 30), (cx - 24, y - 22), (cx - 13, y - 26)], fill=_SA_ACC)
+    return _PILImage.alpha_composite(img, ov)
+
+
+def _dive_render_base(w=1120, h=150):
+    import random as _r
+    W, H = w, h
+    base = _dive_vgrad(W, H, _DIVE_TOP, _DIVE_BOT, 1.3).convert("RGBA")
+    sy = 40   # поверхность ниже верха — мачта корабля и флаг помещаются в кадр
+    rays = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    rd = _PILDraw.Draw(rays)
+    for x, ww, a in ((0.22, 26, 26), (0.40, 40, 34), (0.58, 22, 22), (0.72, 34, 30), (0.88, 18, 18)):
+        cx = int(W * x)
+        sk = int(W * 0.07)
+        rd.polygon([(cx - ww, sy), (cx + ww, sy), (cx + sk + int(ww * 0.3), int(H * 0.95)),
+                    (cx + sk - int(ww * 0.8), int(H * 0.95))], fill=(255, 252, 235, a))
+    base = _PILImage.alpha_composite(base, rays.filter(_PILFilter.GaussianBlur(24)))
+    cst = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    cd = _PILDraw.Draw(cst)
+    for i in range(30):
+        x = int(W * i / 29)
+        yy = sy + 8 + int(math.sin(i * 0.8) * 4)
+        cd.line([(x, yy), (x + 16, yy + 3)], fill=(232, 250, 250, 120), width=2)
+    base = _PILImage.alpha_composite(base, cst.filter(_PILFilter.GaussianBlur(1.4)))
+    wl = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    _PILDraw.Draw(wl).line([(x, sy + int(math.sin(x / 11) * 2.2)) for x in range(0, W + 1, 3)],
+                           fill=(226, 248, 248), width=2, joint="curve")
+    base = _PILImage.alpha_composite(base, wl)
+    sn = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    sd = _PILDraw.Draw(sn)
+    rnd = _r.Random(7)
+    for _ in range(150):
+        px_ = int(rnd.random() * W)
+        py_ = int(rnd.random() * H)
+        rr = rnd.choice([0.8, 1.2, 1.6])
+        sd.ellipse([px_ - rr, py_ - rr, px_ + rr, py_ + rr], fill=(220, 236, 240, rnd.randint(25, 70)))
+    base = _PILImage.alpha_composite(base, sn)
+    sb = _PILImage.new("RGBA", base.size, (0, 0, 0, 0))
+    bd = _PILDraw.Draw(sb)
+    byy = H - 26
+    poly = [(0, H), (0, byy)] + [(x, byy + int(math.sin(x / 40) * 7)) for x in range(0, W + 1, 24)] + [(W, byy), (W, H)]
+    bd.polygon(poly, fill=(30, 46, 52, 210))
+    for rx in (0.2, 0.5, 0.78):
+        cx = int(W * rx)
+        bd.ellipse([cx - 16, byy + 6, cx + 16, byy + 20], fill=(22, 36, 42, 210))
+    base = _PILImage.alpha_composite(base, sb.filter(_PILFilter.GaussianBlur(1.2)))
+    base = _dive_calypso(base, sy)
+    base = _dive_fish(base, int(W * 0.12), int(H * 0.52), False, 130)
+    base = _dive_fish(base, int(W * 0.18), int(H * 0.62), True, 95)
+    base = _dive_fish(base, int(W * 0.90), int(H * 0.70), True, 110, (84, 112, 132))
+    base = _dive_fish(base, int(W * 0.84), int(H * 0.78), False, 75)
+    base = _dive_jelly(base, int(W * 0.75), int(H * 0.26))
+    base = _dive_jelly(base, int(W * 0.20), int(H * 0.66))
+    return base.convert("RGB")
+
+
+def _dive_render_saucer():
+    S = 2
+    SW, SH, CX, CY = 260, 96, 96, 48
+    img = _PILImage.new("RGBA", (SW * S, SH * S), (0, 0, 0, 0))
+    cx, cy = CX * S, CY * S
+    rx, ry = 34 * S, 15 * S
+    sh = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    _PILDraw.Draw(sh).ellipse([cx - rx, cy + 7 * S, cx + rx, cy + ry + 13 * S], fill=(0, 6, 20, 110))
+    img = _PILImage.alpha_composite(img, sh.filter(_PILFilter.GaussianBlur(6 * S)))
+    d = _PILDraw.Draw(img)
+    ax = cx + int(rx * 0.7)
+    d.line([(cx + 18 * S, cy + 4 * S), (ax + 14 * S, cy + 16 * S)], fill=_STEEL_DK, width=2 * S)
+    d.line([(ax + 14 * S, cy + 16 * S), (ax + 24 * S, cy + 12 * S)], fill=_STEEL_DK, width=2 * S)
+    d.line([(ax + 24 * S, cy + 12 * S), (ax + 30 * S, cy + 16 * S)], fill=_STEEL, width=S)
+    d.line([(ax + 24 * S, cy + 12 * S), (ax + 30 * S, cy + 8 * S)], fill=_STEEL, width=S)
+    bx = cx - int(rx * 0.86)
+    for oy in (-5, 5):
+        d.ellipse([bx - 7 * S, cy + oy * S - 5 * S, bx + 7 * S, cy + oy * S + 5 * S], fill=_STEEL_DK)
+        d.ellipse([bx - 4 * S, cy + oy * S - 3 * S, bx + 4 * S, cy + oy * S + 3 * S], fill=(40, 44, 48))
+    hull = _dive_shape_grad((rx * 2 + 4 * S, ry * 2 + 4 * S), _SA_HI, _SA_DK,
+                            lambda dd: dd.ellipse([2 * S, 2 * S, rx * 2 + 2 * S, ry * 2 + 2 * S], fill=255))
+    img.alpha_composite(hull, (cx - rx - 2 * S, cy - ry - 2 * S))
+    d = _PILDraw.Draw(img)
+    d.ellipse([cx - rx, cy - ry, cx + rx, cy + ry], outline=_SA_DK, width=S)
+    d.arc([cx - rx, cy - ry + 2 * S, cx + rx, cy + ry + 4 * S], 20, 160, fill=_SA_DK, width=2 * S)
+    d.line([(cx - rx + 4 * S, cy), (cx + rx - 4 * S, cy)], fill=_SA_YEL, width=max(1, int(S * 1.4)))
+    for k in range(-2, 3):
+        d.ellipse([cx + k * 10 * S - S, cy - int(ry * 0.3) - S, cx + k * 10 * S + S, cy - int(ry * 0.3) + S],
+                  fill=(255, 220, 190, 180))
+    dome = _dive_shape_grad((46 * S, 24 * S), (236, 250, 255), (150, 205, 225),
+                            lambda dd: dd.pieslice([0, 0, 46 * S, 28 * S], 180, 360, fill=255))
+    img.alpha_composite(dome, (cx - 23 * S, cy - 19 * S))
+    d = _PILDraw.Draw(img)
+    d.arc([cx - 23 * S, cy - 19 * S, cx + 23 * S, cy + 9 * S], 180, 360, fill=(230, 244, 250), width=S)
+    for ox in (-7, 8):
+        d.ellipse([cx + ox * S - 5 * S, cy - 10 * S, cx + ox * S + 5 * S, cy], fill=(64, 142, 174),
+                  outline=(240, 246, 248), width=S)
+        d.ellipse([cx + ox * S - 3 * S, cy - 9 * S, cx + ox * S - S, cy - 6 * S], fill=(200, 230, 240))
+    gl = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    _PILDraw.Draw(gl).ellipse([cx - 16 * S, cy - 16 * S, cx - 4 * S, cy - 8 * S], fill=(255, 255, 255, 210))
+    img = _PILImage.alpha_composite(img, gl.filter(_PILFilter.GaussianBlur(1.6 * S)))
+    hl = _PILImage.new("RGBA", img.size, (0, 0, 0, 0))
+    hd = _PILDraw.Draw(hl)
+    hd.polygon([(cx + 24 * S, cy - 3 * S), (cx + 96 * S, cy - 26 * S), (cx + 96 * S, cy + 26 * S),
+                (cx + 24 * S, cy + 7 * S)], fill=(255, 240, 175, 40))
+    hd.polygon([(cx + 24 * S, cy), (cx + 84 * S, cy - 11 * S), (cx + 84 * S, cy + 12 * S)], fill=(255, 246, 205, 55))
+    img = _PILImage.alpha_composite(hl.filter(_PILFilter.GaussianBlur(5 * S)), img)
+    return img.resize((SW, SH), _PILImage.LANCZOS), CX, CY
+
+
+def _dive_base_full():
+    global _DIVE_BASE_FULL
+    if _DIVE_BASE_FULL is None:
+        _DIVE_BASE_FULL = _dive_render_base()
+    return _DIVE_BASE_FULL
+
+
+def _dive_saucer():
+    global _DIVE_SAUCER
+    if _DIVE_SAUCER is None:
+        _DIVE_SAUCER = _dive_render_saucer()
+    return _DIVE_SAUCER
+
+
+class DiveVisual(ctk.CTkCanvas):
+    """Полноэкранная сцена погружения: блюдце «Дениз» медленно идёт по
+    диагонали, глубина = прогресс прошивки. Поверх — заголовок, %, ETA,
+    шкала, предупреждение и кнопки. Уважает «Уменьшить движение»."""
+
+    def __init__(self, master, page) -> None:
+        super().__init__(master, highlightthickness=0, bd=0, bg="#0b1c30")
+        self.page = page
+        self._run = False
+        self._depth = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self._bubbles = []
+        self._base_photo = None
+        self._base_size = (0, 0)
+        self._saucer_photo = None
+        self._sprite_cx = 0
+        self._sprite_cy = 0
+        self._outcome = None
+        self._title_text = ""
+        self._sub_text = ""
+        self._pct_text = ""
+        self._ids = {}
+        self._cancel_btn = None
+        self._details_btn = None
+        self._log_box = None
+        self._log_shown = False
+        self._building = False
+        self._built_size = None
+        self._resize_job = None
+        self.bind("<Configure>", self._on_resize)
+
+    # --- жизненный цикл ---
+    def begin(self, title: str) -> None:
+        self._outcome = None
+        self._depth = 0.0
+        self._target = 0.0
+        self._phase = 0.0
+        self._bubbles = []
+        self._title_text = title
+        self._sub_text = tr("подготовка…", "preparing…")
+        self._pct_text = ""
+        self._built_size = None
+        self._run = True
+        # первый кадр — после простоя, чтобы страница успела получить размеры и
+        # не возникал каскад <Configure> (иначе цикл перерисовки подвисает)
+        self.after(30, self._kickoff)
+
+    def _kickoff(self) -> None:
+        if not self._run:
+            return
+        self._ensure_assets()
+        self._build()
+        if REDUCE_MOTION:
+            self._depth = self._target
+            self._redraw_dynamic()
+        else:
+            self._tick()
+
+    def hide(self) -> None:
+        self._run = False
+        self._log_shown = False
+        try:
+            self.delete("all")
+        except tk.TclError:
+            pass
+        self._cancel_btn = self._details_btn = self._log_box = None
+
+    def update_progress(self, overall: float, sub: str = "", pct: str = "") -> None:
+        self._target = max(self._target, max(0.0, min(1.0, overall)))
+        if sub:
+            self._sub_text = sub
+        self._pct_text = pct
+        self._apply_text()
+        if REDUCE_MOTION and self._run:
+            self._depth = self._target
+            self._redraw_dynamic()
+
+    def finish(self, outcome: str, title: str, sub: str) -> None:
+        self._outcome = outcome
+        self._title_text = title
+        self._sub_text = sub
+        self._pct_text = "100%" if outcome == "ok" else self._pct_text
+        if outcome == "ok":
+            self._target = 1.0
+        self._apply_text()
+        if self._run:
+            # предупреждение «не отключайте» после завершения неуместно
+            self._set_text("warn", "")
+            if self._cancel_btn is not None:
+                try:
+                    self._cancel_btn.configure(text=tr("Закрыть", "Close"), command=self.page._hide_dive)
+                except tk.TclError:
+                    pass
+            self._apply_veil()
+            if REDUCE_MOTION:
+                self._depth = self._target
+                self._redraw_dynamic()
+
+    # --- геометрия: чистые полосы сверху/снизу, картинка-сцена в середине ---
+    _HEAD_H = 46   # полоса с заголовком и процентом
+    _FOOT_H = 40   # полоса со шкалой, подписью/предупреждением и кнопками
+
+    def _scene_rect(self):
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        y0 = self._HEAD_H
+        sh = max(2, h - self._HEAD_H - self._FOOT_H)
+        return 0, y0, w, sh
+
+    # --- ресурсы и верстка ---
+    def _ensure_assets(self) -> None:
+        _, y0, sw, sh = self._scene_rect()
+        if (sw, sh) != self._base_size or self._base_photo is None:
+            self._base_size = (sw, sh)
+            # чистая сцена без надписей: скруглённые углы + рамка, фон карточки под углами
+            scaled = _dive_base_full().resize((sw, sh), _PILImage.LANCZOS).convert("RGBA")
+            rad = 12
+            mask = _PILImage.new("L", (sw, sh), 0)
+            _PILDraw.Draw(mask).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=rad, fill=255)
+            bg = _PILImage.new("RGBA", (sw, sh), _rgb(CARD) + (255,))
+            out = _PILImage.composite(scaled, bg, mask)
+            _PILDraw.Draw(out).rounded_rectangle([0, 0, sw - 1, sh - 1], radius=rad,
+                                                 outline=_rgb(BORDER), width=1)
+            self._base_photo = _PILImageTk.PhotoImage(out.convert("RGB"))
+        try:
+            self.configure(bg=_resolve(CARD))
+        except tk.TclError:
+            pass
+        if self._saucer_photo is None:
+            spr, cx, cy = _dive_saucer()
+            self._saucer_photo = _PILImageTk.PhotoImage(spr)
+            self._sprite_cx, self._sprite_cy = cx, cy
+
+    def _font(self, size, bold=True):
+        return (UI_FONT, size, "bold" if bold else "normal")
+
+    def _text(self, key, x, y, size, anchor, bold=True, fill=None):
+        """Текст на фоне карточки (вне картинки)."""
+        f = self._font(size, bold)
+        col = fill if fill is not None else _resolve(TEXT)
+        self._ids[key] = (self.create_text(x, y, text="", anchor=anchor, font=f, fill=col),)
+
+    def _build(self) -> None:
+        self._building = True
+        self.delete("all")
+        self._ids = {}
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        self._built_size = (w, h)
+        _, y0, sw, sh = self._scene_rect()
+        pad = 20
+        warm = _resolve(("#9A6A1E", "#D8A24A"))
+        # --- картинка-сцена (середина) ---
+        self.create_image(0, y0, image=self._base_photo, anchor="nw", tags=("base",))
+        self.create_image(-999, -999, image=self._saucer_photo, anchor="center", tags=("saucer",))
+        # --- верхняя полоса ---
+        self._text("title", pad, 9, 16, "nw", fill=_resolve(TEXT))
+        self._text("sub", pad, 30, 11, "nw", bold=False, fill=_resolve(MUTED))
+        self._text("pct", w - pad, 11, 22, "ne", fill=_resolve(ACCENT))
+        # --- нижняя полоса ---
+        by = h - self._FOOT_H + 6
+        self._bar_y = by
+        self.create_rectangle(pad, by, w - pad, by + 6, fill=_resolve(BORDER),
+                              outline="", tags=("track",))
+        self._bar_fill = self.create_rectangle(pad, by, pad, by + 6, fill=_resolve(ACCENT),
+                                               outline="", tags=("fill",))
+        self._text("warn", pad, h - 15, 10, "w", bold=False, fill=warm)
+        self._apply_text()
+        self._set_text("warn", tr("⚠  Не отключайте телефон и не выключайте компьютер до конца.",
+                                  "⚠  Do not disconnect the phone or turn off the computer until it finishes."))
+        # кнопки
+        self._cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.page.request_cancel)
+        self.create_window(w - pad, h - 15, window=self._cancel_btn, anchor="e")
+        self._details_btn = link_button(self, tr("Подробности ▾", "Details ▾"), self._toggle_log)
+        self.create_window(w - pad - 104, h - 15, window=self._details_btn, anchor="e")
+        self._log_shown = False
+        self._building = False
+
+    def _apply_text(self) -> None:
+        if not self._ids:
+            return
+        self._set_text("title", self._title_text)
+        self._set_text("sub", self._sub_text)
+        self._set_text("pct", self._pct_text)
+
+    def _set_text(self, key, text) -> None:
+        pair = self._ids.get(key)
+        if not pair:
+            return
+        for i in pair:
+            try:
+                self.itemconfigure(i, text=text)
+            except tk.TclError:
+                pass
+
+    def _apply_veil(self) -> None:
+        if self._outcome != "bad":
+            return
+        # затемняем только картинку-сцену, надписи на полосах остаются чистыми
+        _, y0, sw, sh = self._scene_rect()
+        self.create_rectangle(1, y0 + 1, sw - 1, y0 + sh - 1, fill="#0A1420", outline="",
+                              stipple="gray50", tags=("veil",))
+
+    # --- анимация ---
+    def _tick(self) -> None:
+        if not self._run:
+            return
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        if ANIM_PAUSED:
+            self.after(250, self._tick)
+            return
+        self._depth += (self._target - self._depth) * 0.08
+        self._phase += 0.12
+        self._redraw_dynamic()
+        self.after(45, self._tick)
+
+    def _redraw_dynamic(self) -> None:
+        w = max(2, self.winfo_width())
+        _, y0, sw, sh = self._scene_rect()
+        d = self._depth
+        x0, x1 = 0.14, 0.86
+        top, bot = y0 + 26.0, y0 + sh - 26.0
+        sway = math.sin(self._phase * 1.3) * 6 if not REDUCE_MOTION else 0
+        bob = math.sin(self._phase * 1.0) * 4 if not REDUCE_MOTION else 0
+        sx = sw * (x0 + (x1 - x0) * d) + sway
+        sy = top + (bot - top) * d + bob
+        try:
+            self.coords("saucer", sx, sy)
+            # шкала
+            pad = 20
+            fx = pad + (w - 2 * pad) * d
+            self.coords(self._bar_fill, pad, self._bar_y, max(pad, fx), self._bar_y + 6)
+        except (tk.TclError, AttributeError):
+            return
+        # пузырьки из сопла (сзади блюдца), в пределах картинки
+        self.delete("bub")
+        if not REDUCE_MOTION:
+            bsx = sx - 30
+            if self._phase % 0.6 < 0.12:
+                self._bubbles.append([bsx, sy, 0.0, 1.0])
+            alive = []
+            for b in self._bubbles:
+                b[2] += 1
+                yy = b[1] - b[2] * 2.4
+                xx = b[0] + math.sin(b[2] * 0.3) * 3
+                a = max(0, 1 - b[2] / 40.0)
+                if a <= 0.02:
+                    continue
+                if yy <= y0 + 3:          # не вылезать за картинку в верхнюю полосу
+                    continue
+                r = 1.4 + (b[2] % 3) * 0.7
+                self.create_oval(xx - r, yy - r, xx + r, yy + r, outline="#DEF4FC", width=1, tags=("bub",))
+                alive.append(b)
+            self._bubbles = alive
+        self.tag_raise("veil")
+
+    def _toggle_log(self) -> None:
+        self._log_shown = not self._log_shown
+        if self._log_shown:
+            w = max(2, self.winfo_width())
+            h = max(2, self.winfo_height())
+            if self._log_box is None:
+                self._log_box = ctk.CTkTextbox(self, font=mono(11), fg_color="#101c28",
+                                               text_color="#D6E2EA", corner_radius=8, border_width=0)
+            self._log_win = self.create_window(28, int(h * 0.44), window=self._log_box, anchor="nw",
+                                               width=w - 56, height=int(h * 0.34), tags=("ov",))
+            self._details_btn.configure(text=tr("Скрыть ▴", "Hide ▴"))
+        else:
+            if getattr(self, "_log_win", None) is not None:
+                self.delete(self._log_win)
+                self._log_win = None
+            self._details_btn.configure(text=tr("Подробности ▾", "Details ▾"))
+
+    def log_line(self, line: str) -> None:
+        if self._log_box is None:
+            return
+        try:
+            self._log_box.configure(state="normal")
+            self._log_box.insert("end", line + "\n")
+            self._log_box.see("end")
+        except tk.TclError:
+            pass
+
+    def _on_resize(self, _evt=None) -> None:
+        if not self._run or self._building:
+            return
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if (w, h) == self._built_size:
+            return
+        # устаканиваем размеры: перестраиваем один раз после паузы, а не на
+        # каждое промежуточное событие <Configure>
+        if self._resize_job is not None:
+            try:
+                self.after_cancel(self._resize_job)
+            except tk.TclError:
+                pass
+        self._resize_job = self.after(120, self._do_resize)
+
+    def _do_resize(self) -> None:
+        self._resize_job = None
+        if not self._run:
+            return
+        w = max(2, self.winfo_width())
+        h = max(2, self.winfo_height())
+        if (w, h) == self._built_size:
+            return
+        self._ensure_assets()
+        self._build()
+        self._redraw_dynamic()
+
+
 def fmt_eta(sec: float) -> str:
     """Человекочитаемая оценка оставшегося времени: «~2 мин 10 с», «~45 с», «~1 ч 05 мин»."""
     sec = int(max(0, sec))
@@ -1059,6 +1586,7 @@ class Background:
             try:
                 result = work()
             except Exception as e:  # noqa: BLE001
+                errlog.record("Фоновая задача", e)   # полная трассировка в журнал ошибок
                 self.ui(fail or (lambda err: messagebox.showerror(tr("Ошибка", "Error"), str(err))), e)
             else:
                 self.ui(done, result)
@@ -1068,10 +1596,42 @@ class Background:
 
 # ---------- базовые элементы ----------
 
+SHADOWS = True  # мягкие тени под карточками (имитация, можно отключить)
+
+
 class Card(ctk.CTkFrame):
-    def __init__(self, master, **kw) -> None:
-        super().__init__(master, **{"fg_color": CARD, "corner_radius": 14, "border_width": 1,
+    def __init__(self, master, elevate: bool = True, radius: int = 14, **kw) -> None:
+        super().__init__(master, **{"fg_color": CARD, "corner_radius": radius, "border_width": 1,
                                     "border_color": BORDER, **kw})
+        self._shadow = None
+        if elevate and SHADOWS and not getattr(master, "_no_shadow", False):
+            try:
+                self._shadow = ctk.CTkFrame(master, fg_color=SHADOW, corner_radius=radius,
+                                            border_width=0)
+                self._shadow.lower(self)
+                self.bind("<Configure>", self._sync_shadow, add="+")
+                self.bind("<Unmap>", self._hide_shadow, add="+")  # прятать тень вместе с карточкой
+                self.bind("<Map>", self._sync_shadow, add="+")
+            except Exception:  # noqa: BLE001
+                self._shadow = None
+
+    def _sync_shadow(self, _e=None) -> None:
+        s = self._shadow
+        if s is None:
+            return
+        try:
+            s.place(x=self.winfo_x() - 1, y=self.winfo_y() + 4,
+                    width=self.winfo_width() + 2, height=self.winfo_height())
+            s.lower(self)
+        except tk.TclError:
+            pass
+
+    def _hide_shadow(self, _e=None) -> None:
+        if self._shadow is not None:
+            try:
+                self._shadow.place_forget()
+            except tk.TclError:
+                pass
 
 
 class Badge(ctk.CTkLabel):
@@ -1283,16 +1843,30 @@ class InfoDialog(ctk.CTkToplevel):
 class ProjectCard(ctk.CTkFrame):
     """Кликабельная карточка проекта: название, подзаголовок и стрелка «открыть»."""
 
-    def __init__(self, master, name: str, subtitle: str, url: str) -> None:
+    def __init__(self, master, name: str, subtitle: str, url: str,
+                 logo: Optional[str] = None) -> None:
         super().__init__(master, fg_color=CARD, corner_radius=12, border_width=1, border_color=BORDER)
         self.url = url
         self.grid_columnconfigure(1, weight=1)
-        # квадратный значок-инициал
-        icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT)
-        icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
-        icon.grid_propagate(False)
-        ctk.CTkLabel(icon, text=(name[:1] or "•").upper(), font=font(18, True),
-                     text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46, anchor="center")
+        self._logo_img = None
+        img = None
+        if logo and _HAVE_JELLY_PIL:
+            try:
+                src = _PILImage.open(asset_path(logo)).convert("RGBA")
+                self._logo_img = ctk.CTkImage(light_image=src, dark_image=src, size=(40, 40))
+                img = ctk.CTkLabel(self, text="", image=self._logo_img)
+            except Exception:  # noqa: BLE001
+                img = None
+        if img is not None:
+            # настоящий логотип проекта
+            img.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+        else:
+            # запасной вариант — квадратный значок-инициал
+            icon = ctk.CTkFrame(self, width=40, height=40, corner_radius=10, fg_color=ACCENT)
+            icon.grid(row=0, column=0, rowspan=2, padx=(12, 12), pady=12)
+            icon.grid_propagate(False)
+            ctk.CTkLabel(icon, text=(name[:1] or "•").upper(), font=font(18, True),
+                         text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46, anchor="center")
         ctk.CTkLabel(self, text=name, font=font(14, True), text_color=TEXT, anchor="w").grid(
             row=0, column=1, sticky="sw", pady=(12, 0))
         ctk.CTkLabel(self, text=subtitle, font=font(11), text_color=MUTED, anchor="w").grid(
@@ -1500,37 +2074,6 @@ class IconSegment(ctk.CTkFrame):
             ic.set_bg(CARD if on else self._track)
 
 
-class PhoneIcon(ctk.CTkFrame):
-    def __init__(self, master, size: int = 56) -> None:
-        super().__init__(master, width=size, height=size, corner_radius=12, fg_color=ACCENT_SOFT)
-        self.grid_propagate(False)
-        self.body = ctk.CTkFrame(self, width=size // 2 - 2, height=int(size * 0.62), corner_radius=6,
-                                 border_width=3, fg_color="transparent", border_color=ACCENT)
-        self.body.place(relx=0.5, rely=0.5, anchor="center")
-
-    def set_active(self, active: bool) -> None:
-        self.configure(fg_color=ACCENT_SOFT if active else HOVER)
-        self.body.configure(border_color=ACCENT if active else MUTED)
-
-
-# Модели с кнопкой «Домой» (Touch ID) и с «Динамическим островом»; остальное — чёлка.
-_HOME_BUTTON = {"iPhone9,1", "iPhone9,2", "iPhone9,3", "iPhone9,4",          # 7 / 7 Plus
-                "iPhone10,1", "iPhone10,2", "iPhone10,4", "iPhone10,5",      # 8 / 8 Plus
-                "iPhone12,8", "iPhone14,6"}                                   # SE 2 / SE 3
-_DYNAMIC_ISLAND = {"iPhone15,2", "iPhone15,3",                               # 14 Pro / Pro Max
-                   "iPhone15,4", "iPhone15,5",                               # 15 / 15 Plus
-                   "iPhone16,1", "iPhone16,2",                               # 15 Pro / Pro Max
-                   "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5"}
-
-
-def phone_face(product_type: Optional[str]) -> str:
-    if product_type in _HOME_BUTTON:
-        return "home"
-    if product_type in _DYNAMIC_ISLAND:
-        return "island"
-    return "notch"
-
-
 # Блок камер на задней панели: 1 камера (7/8/SE, 6s), 3 камеры (Pro / Pro Max),
 # остальное — 2 камеры (X/XS/11/12/13/14/15/16 и Plus-модели с двумя камерами).
 _SINGLE_CAM = {"iPhone8,1", "iPhone8,2", "iPhone8,4",                         # 6s / 6s Plus / SE 1
@@ -1723,7 +2266,7 @@ class KVTable(Card):
 
 class DevicePage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(1, weight=1)
         self.grid_rowconfigure(0, weight=1)
@@ -1735,15 +2278,17 @@ class DevicePage(ctk.CTkFrame):
         # Строка-распорка снизу забирает лишнюю высоту окна, поэтому карточка
         # телефона сжимается по содержимому, а кнопки остаются сразу под телефоном
         # (не уезжают к низу и не прячутся на маленьком окне).
-        left.grid_rowconfigure(1, weight=1)
+        left.grid_rowconfigure(0, weight=1)
         # карточка телефона: устройство, память и кнопки действий — всё вместе,
         # чтобы кнопки были прямо у телефона, а не отрывались вниз
         hero = ctk.CTkFrame(left, fg_color=ACCENT_SOFT, corner_radius=12)
-        hero.grid(row=0, column=0, sticky="new", padx=10, pady=10)
+        hero.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         hero.grid_columnconfigure(0, weight=1)
+        # телефон — по центру верхней части, описание и кнопки — внизу карточки
+        hero.grid_rowconfigure(0, weight=1)
         self.phone = PhoneVisual(hero)
         self.phone.grid(row=0, column=0, pady=(18, 10))
-        self.name = ctk.CTkLabel(hero, text="—", font=font(18, True), text_color=TEXT)
+        self.name = ctk.CTkLabel(hero, text=tr("Нет устройства", "No device"), font=font(18, True), text_color=TEXT)
         self.name.grid(row=1, column=0, padx=16)
         self.model = ctk.CTkLabel(hero, text="", font=font(12), text_color=MUTED)
         self.model.grid(row=2, column=0, padx=16, pady=(2, 10))
@@ -1917,7 +2462,7 @@ class DevicePage(ctk.CTkFrame):
         ctk.CTkLabel(head, text=tr("С чего начать", "Getting started"), font=font(20, True),
                      text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
         # спокойная медуза-маскот: пустой экран «дышит», пока телефон не подключён
-        self.welcome_jelly = JellyfishVisual(head, size=48, bg=_resolve(BG))
+        self.welcome_jelly = JellyfishVisual(head, size=48, bg=BG)
         self.welcome_jelly.grid(row=0, column=1, sticky="e", padx=(8, 2))
         self.welcome_jelly.set_calm(True)
         self.welcome_jelly.start()
@@ -2184,17 +2729,39 @@ class DevicePage(ctk.CTkFrame):
 
 # ---------- страница «Прошивка» (таблица) ----------
 
-TABLE_COL_WIDTHS = [90, 90, 80, 0, 170]
+TABLE_COL_WIDTHS = [26, 90, 90, 80, 0, 170]
 
 
 def _col_titles() -> list[str]:
-    return [tr("Версия", "Version"), tr("Сборка", "Build"), tr("Размер", "Size"),
+    return ["", tr("Версия", "Version"), tr("Сборка", "Build"), tr("Размер", "Size"),
             tr("Модели", "Models"), tr("Статус", "Status")]
+
+
+def _smooth_byte_rate(owner, what: str, done: int) -> float:
+    """Сглаженная скорость (байт/с) по приращению за время.
+
+    Таймер сбрасывается на новом этапе (what меняется) или новом файле
+    (счётчик байт пошёл назад). Состояние хранится на объекте owner."""
+    now = time.perf_counter()
+    if what != getattr(owner, "_db_what", None) or done < getattr(owner, "_db_done", 0):
+        owner._db_what = what
+        owner._db_rate = 0.0
+        owner._db_lt = now
+        owner._db_lb = done
+    owner._db_done = done
+    dt = now - getattr(owner, "_db_lt", now)
+    if dt >= 0.4:
+        inst = (done - getattr(owner, "_db_lb", done)) / dt
+        prev = getattr(owner, "_db_rate", 0.0)
+        owner._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+        owner._db_lt = now
+        owner._db_lb = done
+    return getattr(owner, "_db_rate", 0.0)
 
 
 class FirmwarePage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.cfg = app.cfg
         self.library: list[IpswInfo] = []
@@ -2204,53 +2771,38 @@ class FirmwarePage(ctk.CTkFrame):
         self.filter_text = ""
         self.busy = False
         self.cancel_requested = False
+        self._dive = None            # сцена погружения (создаётся при первой прошивке)
+        self._dive_active = False
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
 
-        # ВЫДЕЛЕННЫЙ блок «Добавить прошивку» — сразу видно, куда добавлять файл
-        add = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=14, border_width=1, border_color=BORDER)
-        add.grid(row=0, column=0, sticky="ew", pady=(0, 12))
-        add.grid_columnconfigure(1, weight=1)
-        badge = ctk.CTkFrame(add, width=48, height=48, corner_radius=24, fg_color=ACCENT)
-        badge.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=16)
-        badge.grid_propagate(False)
-        ctk.CTkLabel(badge, text="+", font=font(26, True), text_color=ACCENT_TEXT).place(relx=0.5, rely=0.46,
-                                                                                          anchor="center")
-        ctk.CTkLabel(add, text=tr("Добавить прошивку", "Add firmware"), font=font(16, True), text_color=TEXT,
-                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
-        add_desc = tr("Выберите свой файл .ipsw на компьютере или скачайте новейшую iOS для телефона.",
-                      "Choose your own .ipsw file on the computer, or download the latest iOS for the phone.")
-        if getattr(app, "_dnd_ok", False):
-            add_desc += tr("\nИли перетащите файл .ipsw прямо в окно.",
-                           "\nOr drag an .ipsw file right into the window.")
-        ctk.CTkLabel(add, text=add_desc,
-                     font=font(12), text_color=MUTED, anchor="w", justify="left", wraplength=300).grid(
-            row=1, column=1, sticky="nw", pady=(2, 16))
-        actions = ctk.CTkFrame(add, fg_color="transparent")
-        actions.grid(row=0, column=2, rowspan=2, padx=16)
-        primary_button(actions, tr("Выбрать файл .ipsw", "Choose .ipsw file"), self.open_file, width=180).pack(
-            side="left", padx=4)
-        secondary_button(actions, tr("Скачать новейшую", "Download latest"), self.download_latest, width=160).pack(
-            side="left", padx=4)
-        secondary_button(actions, tr("Загрузить прошивки…", "Download firmware…"),
-                         self.open_download_center, width=175).pack(side="left", padx=4)
-        self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
-
-        # панель над таблицей
+        # единый тулбар: заголовок · поиск · «Добавить ▾» · папка · обновить
         bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 8))
         bar.grid_columnconfigure(2, weight=1)
         ctk.CTkLabel(bar, text=tr("Доступные прошивки", "Available firmware"), font=font(15, True),
                      text_color=TEXT).grid(row=0, column=0, sticky="w")
         self.search = ctk.CTkEntry(bar, placeholder_text=tr("Поиск версии…", "Search version…"),
-                                   font=font(12), width=190, height=30, corner_radius=8,
+                                   font=font(12), width=190, height=32, corner_radius=8,
                                    fg_color=CARD, border_color=BORDER)
-        self.search.grid(row=0, column=1, sticky="w", padx=(12, 8))
+        self.search.grid(row=0, column=1, sticky="w", padx=(12, 0))
         self.search.bind("<KeyRelease>", self._on_search)
-        self.folder_lbl = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED, anchor="e")
-        self.folder_lbl.grid(row=0, column=2, sticky="e", padx=8)
-        link_button(bar, tr("Папка с прошивками", "Firmware folder"), self.choose_folder).grid(row=0, column=3)
-        link_button(bar, tr("Обновить список", "Refresh list"), self.scan).grid(row=0, column=4)
+        # правая группа: «Добавить ▾» + папка (путь · ссылка) + обновить — тесно сгруппированы
+        right = ctk.CTkFrame(bar, fg_color="transparent")
+        right.grid(row=0, column=3, sticky="e")
+        add_label = tr("＋ Добавить прошивку  ▾", "＋ Add firmware  ▾")
+        self._add_btn = secondary_button(right, add_label, self._open_add_menu, width=210)
+        self._add_btn.pack(side="left", padx=(0, 18))
+        if getattr(app, "_dnd_ok", False):
+            Tooltip(self._add_btn, tr("Добавить .ipsw — или просто перетащите файл в окно.",
+                                      "Add an .ipsw — or just drag a file into the window."))
+        self.folder_lbl = ctk.CTkLabel(right, text="", font=font(11), text_color=MUTED, anchor="e")
+        self.folder_lbl.pack(side="left", padx=(0, 8))
+        self._folder_link = link_button(right, tr("Папка", "Folder"), self.choose_folder)
+        self._folder_link.pack(side="left", padx=(0, 8))
+        self._folder_tip = Tooltip(self._folder_link, "")
+        link_button(right, tr("Обновить", "Refresh"), self.scan).pack(side="left")
+        self.app.enable_ipsw_drop(self, self._on_drop_ipsw)
 
         # таблица
         table = Card(self)
@@ -2269,36 +2821,33 @@ class FirmwarePage(ctk.CTkFrame):
         self.list.grid(row=1, column=0, sticky="nsew", padx=4, pady=4)
         self.list.grid_columnconfigure(0, weight=1)
 
-        # герой-карточка выбранной версии — крупно видно, что именно ставим
-        self.hero = ctk.CTkFrame(self, fg_color=ACCENT_SOFT, corner_radius=14,
+        # нижняя панель: «К установке» (что ставим) + кнопки действий в одной строке
+        self.hero = ctk.CTkFrame(self, fg_color=CARD, corner_radius=14,
                                  border_width=1, border_color=BORDER)
         self.hero.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self.hero.grid_columnconfigure(2, weight=1)
-        hbox = ctk.CTkFrame(self.hero, width=46, height=46, corner_radius=12, fg_color=ACCENT)
-        hbox.grid(row=0, column=0, rowspan=2, padx=(16, 14), pady=14)
+        self.hero.grid_columnconfigure(1, weight=1)
+        hbox = ctk.CTkFrame(self.hero, width=44, height=44, corner_radius=11, fg_color=ACCENT)
+        hbox.grid(row=0, column=0, padx=(14, 12), pady=12)
         hbox.grid_propagate(False)
-        Icon(hbox, "download", 24, "on_accent", bg=ACCENT).place(relx=0.5, rely=0.5, anchor="center")
-        ctk.CTkLabel(self.hero, text=tr("К установке", "To install"), font=font(11, True),
-                     text_color=MUTED, anchor="w").grid(row=0, column=1, columnspan=2, sticky="sw", pady=(14, 0))
-        self.hero_ver = ctk.CTkLabel(self.hero, text="—", font=font(22, True), text_color=ACCENT, anchor="w")
-        self.hero_ver.grid(row=1, column=1, sticky="nw", pady=(0, 14))
-        self.hero_meta = ctk.CTkLabel(self.hero, text="", font=font(12), text_color=MUTED, anchor="w")
-        self.hero_meta.grid(row=1, column=2, sticky="w", padx=(14, 0), pady=(0, 14))
-        self.hero_badges = ctk.CTkFrame(self.hero, fg_color="transparent")
-        self.hero_badges.grid(row=0, column=3, rowspan=2, padx=16)
-
-        # действия
-        act = ctk.CTkFrame(self, fg_color="transparent")
-        act.grid(row=4, column=0, sticky="ew", pady=(8, 0))
-        # обе кнопки равной ширины (50/50)
-        act.grid_columnconfigure(0, weight=1, uniform="act")
-        act.grid_columnconfigure(1, weight=1, uniform="act")
-        self.update_btn = primary_button(act, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
-                                          lambda: self.flash(Mode.UPDATE))
-        self.update_btn.grid(row=0, column=0, sticky="ew")
-        self.erase_btn = secondary_button(act, tr("Восстановить со сбросом", "Restore with erase"),
-                                          lambda: self.flash(Mode.ERASE), danger=True)
-        self.erase_btn.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        Icon(hbox, "download", 22, "on_accent", bg=ACCENT).place(relx=0.5, rely=0.5, anchor="center")
+        info = ctk.CTkFrame(self.hero, fg_color="transparent")
+        info.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(info, text=tr("К установке", "To install"), font=font(10, True),
+                     text_color=MUTED, anchor="w").pack(anchor="w")
+        line = ctk.CTkFrame(info, fg_color="transparent")
+        line.pack(anchor="w", pady=(1, 0))
+        self.hero_line = ctk.CTkLabel(line, text="—", font=font(13, True), text_color=TEXT, anchor="w")
+        self.hero_line.pack(side="left")
+        self.hero_badges = ctk.CTkFrame(line, fg_color="transparent")
+        self.hero_badges.pack(side="left", padx=(8, 0))
+        btns = ctk.CTkFrame(self.hero, fg_color="transparent")
+        btns.grid(row=0, column=2, padx=12, pady=10)
+        self.update_btn = primary_button(btns, tr("Обновить iOS — данные сохранятся", "Update iOS — data is kept"),
+                                         lambda: self.flash(Mode.UPDATE), width=300)
+        self.update_btn.pack(side="left", padx=(0, 8))
+        self.erase_btn = secondary_button(btns, tr("Восстановить со сбросом", "Restore with erase"),
+                                          lambda: self.flash(Mode.ERASE), danger=True, width=210)
+        self.erase_btn.pack(side="left")
         row2 = ctk.CTkFrame(self, fg_color="transparent")
         row2.grid(row=5, column=0, sticky="ew", pady=(4, 0))
         link_button(row2, tr("Войти в Recovery", "Enter Recovery"), self.do_enter_recovery).pack(side="left")
@@ -2356,9 +2905,33 @@ class FirmwarePage(ctk.CTkFrame):
     # --- служебное ---
     def set_folder_label(self, folder: str) -> None:
         if not folder:
-            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"))
+            self.folder_lbl.configure(text=tr("папка не выбрана", "no folder selected"),
+                                      text_color=BADGE["warn"][1])
+            self._folder_tip.text = tr("Папка с прошивками не выбрана — нажмите, чтобы указать.",
+                                       "No firmware folder selected — click to choose one.")
         else:
-            self.folder_lbl.configure(text=folder if len(folder) <= 42 else "…" + folder[-41:])
+            short = os.path.basename(folder.rstrip("/\\")) or folder
+            self.folder_lbl.configure(text=short if len(short) <= 28 else "…" + short[-27:],
+                                      text_color=MUTED)
+            self._folder_tip.text = folder
+
+    def _open_add_menu(self) -> None:
+        """Выпадающее меню кнопки «＋ Добавить прошивку ▾»."""
+        def c(col):
+            i = 0 if ctk.get_appearance_mode() == "Light" else 1
+            return col[i] if isinstance(col, (list, tuple)) else col
+        m = tk.Menu(self, tearoff=0, bd=0, relief="flat",
+                    bg=c(CARD), fg=c(TEXT), activebackground=c(ACCENT), activeforeground=c(ACCENT_TEXT))
+        m.add_command(label=tr("  Выбрать файл .ipsw…", "  Choose .ipsw file…"), command=self.open_file)
+        m.add_command(label=tr("  Скачать новейшую для телефона", "  Download latest for phone"),
+                      command=self.download_latest)
+        m.add_separator()
+        m.add_command(label=tr("  Каталог загрузок…", "  Download catalog…"), command=self.open_download_center)
+        b = self._add_btn
+        try:
+            m.tk_popup(b.winfo_rootx(), b.winfo_rooty() + b.winfo_height() + 2)
+        finally:
+            m.grab_release()
 
     def show_banner(self, text: str) -> None:
         if text:
@@ -2368,6 +2941,8 @@ class FirmwarePage(ctk.CTkFrame):
             self.banner.grid_remove()
 
     def write_log(self, line: str) -> None:
+        if self._dive_active and self._dive is not None:
+            self._dive.log_line(line)
         self.log.configure(state="normal")
         self.log.insert("end", line + "\n")
         if int(self.log.index("end-1c").split(".")[0]) > 2000:
@@ -2391,6 +2966,24 @@ class FirmwarePage(ctk.CTkFrame):
         self.prog_jelly.reset_mood()
         self.prog.grid_remove()
 
+    # --- сцена погружения (фон во время прошивки) ---
+    def _start_dive(self, title: str) -> None:
+        if self._dive is None:
+            self._dive = DiveVisual(self, self)
+        # компактная карточка снизу (не на всё окно) — список прошивок остаётся виден
+        self._dive.configure(height=180)
+        self._dive.grid(row=7, column=0, sticky="ew", pady=(10, 14))
+        self._dive.begin(title)
+        self._dive_active = True
+
+    def _hide_dive(self) -> None:
+        if self.busy:
+            return
+        if self._dive is not None:
+            self._dive.hide()
+            self._dive.grid_remove()
+        self._dive_active = False
+
     def set_busy(self, busy: bool, title: str = "", outcome: str = "") -> None:
         self.busy = busy
         self.cancel_requested = False
@@ -2399,8 +2992,14 @@ class FirmwarePage(ctk.CTkFrame):
         if busy:
             self._flash_t0 = time.perf_counter()
             self._eta = None
+            self._eta_samples = []
             self._pct_shown = 0.0
+            self._overall_shown = 0.0
             self._last_step = None
+            if _HAVE_JELLY_PIL:
+                self._start_dive(title)
+                return
+            # запасной путь без Pillow — прежняя карточка прогресса
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
             self.prog_pct.configure(text="")
@@ -2411,14 +3010,27 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog.grid(row=7, column=0, sticky="ew", pady=(10, 0))
             reveal(self.prog, 10, 0)
             self.prog_jelly.start()
-        elif outcome == "ok":
-            # успех: медуза радуется, карточка задерживается на пару секунд
+            return
+        if self._dive_active and self._dive is not None:
+            # завершение на сцене погружения
+            if outcome == "ok":
+                self._dive.finish("ok", tr("Готово — iOS установлена", "Done — iOS installed"),
+                                  tr("Можно отключать устройство.", "You can disconnect the device."))
+                self.after(4500, self._hide_dive)
+            elif outcome == "bad":
+                self._dive.finish("bad", tr("Прошивка прервана", "Flashing interrupted"),
+                                  tr("Не удалось завершить — смотрите журнал.",
+                                     "Could not finish — see the log."))
+                self.after(6000, self._hide_dive)
+            else:
+                self._hide_dive()
+            return
+        if outcome == "ok":
             self.prog_bar.set(1.0)
             self.prog_pct.configure(text="100%")
             self.prog_jelly.celebrate()
             self.after(4500, self._hide_prog)
         elif outcome == "bad":
-            # ошибка: медуза поникает
             self.prog_jelly.droop()
             self.after(5000, self._hide_prog)
         else:
@@ -2606,24 +3218,39 @@ class FirmwarePage(ctk.CTkFrame):
         row.fw = fw  # type: ignore[attr-defined]
         models = sorted({model_name(t) for t in fw.product_types})
         models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
-        cells = [f"iOS {fw.version}", fw.build, human_size(fw.size), models_text, ""]
+        cells = ["", f"iOS {fw.version}", fw.build, human_size(fw.size), models_text, ""]
         for i, (text, w) in enumerate(zip(cells, TABLE_COL_WIDTHS)):
             row.grid_columnconfigure(i, weight=1 if w == 0 else 0, minsize=w)
-            if i == 4:
+            if i == 0:
+                dot = ctk.CTkFrame(row, width=15, height=15, corner_radius=8, fg_color="transparent",
+                                   border_width=1, border_color=DIVIDER)
+                dot.grid(row=0, column=0, padx=(10, 0), pady=12)
+                dot.grid_propagate(False)
+                chk = ctk.CTkLabel(dot, text="", font=font(10, True), text_color=ACCENT_TEXT)
+                chk.place(relx=0.5, rely=0.5, anchor="center")
+                row._dot, row._chk = dot, chk  # type: ignore[attr-defined]
+            elif i == 5:
                 status = ctk.CTkFrame(row, fg_color="transparent")
-                status.grid(row=0, column=4, sticky="w", padx=8)
-                if is_cached(fw):
-                    Badge(status, "⚡", "ok").pack(side="left", padx=1)
+                status.grid(row=0, column=5, sticky="w", padx=8)
                 if newest:
                     Badge(status, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=1)
                 if signed is None:
-                    Badge(status, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=1)
+                    d = ctk.CTkLabel(status, text="—", font=font(12), text_color=MUTED)
+                    d.pack(side="left", padx=3)
+                    Tooltip(d, tr("Подпись не проверена — нажмите «Обновить» или подключите iPhone.",
+                                  "Signing not checked — press “Refresh” or connect the iPhone."))
                 elif signed:
-                    Badge(status, tr("✓ можно", "✓ OK"), "ok").pack(side="left", padx=1)
+                    b = Badge(status, tr("✓ подписывается", "✓ signed"), "ok")
+                    b.pack(side="left", padx=1)
+                    Tooltip(b, tr("Apple сейчас подписывает эту версию — её можно установить.",
+                                  "Apple is currently signing this version — it can be installed."))
                 else:
-                    Badge(status, tr("не подписана", "not signed"), "bad").pack(side="left", padx=1)
+                    b = Badge(status, tr("✕ не подписывается", "✕ not signed"), "bad")
+                    b.pack(side="left", padx=1)
+                    Tooltip(b, tr("Apple больше не подписывает эту версию — установить нельзя.",
+                                  "Apple no longer signs this version — it can't be installed."))
             else:
-                bold = i == 0
+                bold = i == 1
                 ctk.CTkLabel(row, text=text, font=font(12, bold), text_color=TEXT if bold else MUTED,
                              anchor="w").grid(row=0, column=i, sticky="w", padx=10, pady=8)
         for w in [row, *row.winfo_children()]:
@@ -2633,19 +3260,24 @@ class FirmwarePage(ctk.CTkFrame):
     def select_row(self, row: ctk.CTkFrame, fw: IpswInfo) -> None:
         for i, r in enumerate(self.rows):
             base = STRIPE if i % 2 else CARD
-            r.configure(fg_color=ACCENT_SOFT if r is row else base,
-                        border_width=1 if r is row else 0, border_color=ACCENT)
+            on = r is row
+            r.configure(fg_color=ACCENT_SOFT if on else base,
+                        border_width=1 if on else 0, border_color=ACCENT)
+            dot, chk = getattr(r, "_dot", None), getattr(r, "_chk", None)
+            if dot is not None:
+                dot.configure(fg_color=ACCENT if on else "transparent",
+                              border_width=0 if on else 1, border_color=ACCENT if on else DIVIDER)
+                chk.configure(text="✓" if on else "")
         self.selected = fw
         self._update_hero(fw)
 
     def _update_hero(self, fw: IpswInfo) -> None:
-        self.hero_ver.configure(text=f"iOS {fw.version}")
         models = sorted({model_name(t) for t in fw.product_types})
         models_text = ", ".join(models[:2]) + (f" +{len(models) - 2}" if len(models) > 2 else "")
-        meta = f"{tr('Сборка', 'Build')} {fw.build}  ·  {human_size(fw.size)}"
+        parts = [f"iOS {fw.version}", fw.build, human_size(fw.size)]
         if models_text:
-            meta += f"  ·  {models_text}"
-        self.hero_meta.configure(text=meta)
+            parts.append(models_text)
+        self.hero_line.configure(text="   ·   ".join(parts))
         for w in self.hero_badges.winfo_children():
             w.destroy()
         signed = self.app.signed
@@ -2655,11 +3287,17 @@ class FirmwarePage(ctk.CTkFrame):
         if fw is getattr(self, "_newest", None):
             Badge(self.hero_badges, tr("Новейшая", "Latest"), "accent").pack(side="left", padx=2)
         if sg is None:
-            Badge(self.hero_badges, tr("подпись ?", "signature ?"), "info").pack(side="left", padx=2)
+            pass  # подпись не проверена — не шумим бейджем в нижней панели
         elif sg:
-            Badge(self.hero_badges, tr("✓ можно ставить", "✓ installable"), "ok").pack(side="left", padx=2)
+            b = Badge(self.hero_badges, tr("✓ подписывается", "✓ signed"), "ok")
+            b.pack(side="left", padx=2)
+            Tooltip(b, tr("Apple сейчас подписывает эту версию — её можно установить.",
+                          "Apple is currently signing this version — it can be installed."))
         else:
-            Badge(self.hero_badges, tr("не подписана", "not signed"), "bad").pack(side="left", padx=2)
+            b = Badge(self.hero_badges, tr("✕ не подписывается", "✕ not signed"), "bad")
+            b.pack(side="left", padx=2)
+            Tooltip(b, tr("Apple больше не подписывает эту версию — установить нельзя.",
+                          "Apple no longer signs this version — it can't be installed."))
 
     # --- скачивание ---
     def start_update(self) -> None:
@@ -2765,32 +3403,11 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog_jelly.bump(0.06)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
             sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
-            rate = self._byte_rate(what, done)
+            rate = _smooth_byte_rate(self, what, done)
             if rate > 0:
                 sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
                 sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
             self.prog_sub.configure(text=sub)
-
-    def _byte_rate(self, what: str, done: int) -> float:
-        """Сглаженная скорость загрузки (байт/с) по приращению за время.
-
-        Таймер сбрасывается на новом этапе (what меняется) или новом файле
-        (счётчик байт пошёл назад)."""
-        now = time.perf_counter()
-        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
-            self._db_what = what
-            self._db_rate = 0.0
-            self._db_lt = now
-            self._db_lb = done
-        self._db_done = done
-        dt = now - getattr(self, "_db_lt", now)
-        if dt >= 0.4:
-            inst = (done - getattr(self, "_db_lb", done)) / dt
-            prev = getattr(self, "_db_rate", 0.0)
-            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
-            self._db_lt = now
-            self._db_lb = done
-        return getattr(self, "_db_rate", 0.0)
 
     def _offer_backup(self) -> bool:
         """Перед стиранием предлагаем сделать резервную копию.
@@ -2909,10 +3526,19 @@ class FirmwarePage(ctk.CTkFrame):
             self.status.configure(text=tr("Прошивка завершилась с ошибкой", "Flashing failed"))
             history.record(device=dev_name, identifier=d.product_type or "", version=fw.version or "",
                            build=fw.build or "", mode=mode_key, result="error", detail=str(e)[:200])
+            # подробный контекст ошибки прошивки — в журнал ошибок, с хвостом лога
+            try:
+                log_tail = self.log.get("end-40l", "end").strip()
+            except tk.TclError:
+                log_tail = ""
+            errlog.record(f"Прошивка {fw.version} ({mode_key}) на {d.product_type or '?'}",
+                          detail=(str(e) + ("\n--- хвост лога ---\n" + log_tail if log_tail else "")))
             self.app.notify_done(tr("Прошивка не удалась", "Flashing failed"),
                                  tr("Произошла ошибка. Откройте программу для подробностей.",
                                     "An error occurred. Open the app for details."))
-            messagebox.showerror(tr("Ошибка", "Error"), str(e))
+            messagebox.showerror(tr("Ошибка", "Error"),
+                                 str(e) + tr("\n\nПричину можно посмотреть в «Журнал → Журнал ошибок».",
+                                             "\n\nSee the cause in \u00abLog → Error log\u00bb."))
             # после неудачной прошивки телефон часто остаётся в Recovery —
             # предлагаем сразу вывести его обратно в обычный режим
             if messagebox.askyesno(
@@ -2926,36 +3552,67 @@ class FirmwarePage(ctk.CTkFrame):
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
-        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
-        ease_bar(self.prog_bar, ev.overall)
-        target = ev.overall * 100
-        ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
-        self._pct_shown = target
-        # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
-        if ev.step_name != getattr(self, "_last_step", None):
+        # полоса только растёт: внеочередные/повторные события не дёргают её назад
+        shown = max(getattr(self, "_overall_shown", 0.0), ev.overall)
+        self._overall_shown = shown
+        step_changed = ev.step_name != getattr(self, "_last_step", None)
+        if step_changed:
             self._last_step = ev.step_name
-            self.prog_jelly.bump(0.6)   # новый этап — рывок поэнергичнее
-            box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
-            tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
-                  done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
         sub = f"{ev.step_name} — {ev.step_fraction * 100:.0f}%"
         eta = self._eta_text(ev.overall)
         if eta:
             sub += "   ·   " + eta
+        if self._dive_active and self._dive is not None:
+            self._dive.update_progress(shown, sub, f"{shown * 100:.0f}%")
+            return
+        self.prog_jelly.bump(0.3)   # есть движение прогресса — медуза оживляется
+        ease_bar(self.prog_bar, shown)
+        target = shown * 100
+        ease_pct(self.prog_pct, getattr(self, "_pct_shown", 0.0), target)
+        self._pct_shown = target
+        # при переходе к новому этапу — лёгкий «вдох» кружка со спиннером
+        if step_changed:
+            self.prog_jelly.bump(0.6)   # новый этап — рывок поэнергичнее
+            box, hot = self._pbox, _mix(ACCENT_SOFT, ACCENT, 0.22)
+            tween(box, 220, lambda p: box.configure(fg_color=_mix(ACCENT_SOFT, hot, p)),
+                  done=lambda: tween(box, 300, lambda p: box.configure(fg_color=_mix(hot, ACCENT_SOFT, p))))
         self.prog_sub.configure(text=sub)
 
     def _eta_text(self, overall: float) -> str:
-        """Сглаженная оценка «осталось ~…» по прошедшему времени и доле выполнения."""
+        """Оценка «осталось ~…» по НЕДАВНЕЙ скорости прогресса, а не по среднему
+        за всю прошивку. Этапы (передача, запись, проверка) идут с очень разной
+        скоростью, поэтому глобальное среднее сильно прыгало; скользящее окно
+        последних ~20 с подстраивается под текущий этап."""
         t0 = getattr(self, "_flash_t0", None)
         if t0 is None:
             return ""
-        elapsed = time.perf_counter() - t0
-        if overall <= 0.02 or elapsed < 3:
-            return tr("оцениваю время…", "estimating…")
-        raw = elapsed * (1 - overall) / overall
+        now = time.perf_counter()
+        elapsed = now - t0
+        samples = getattr(self, "_eta_samples", None)
+        if samples is None:
+            samples = self._eta_samples = []
+        samples.append((now, overall))
+        cutoff = now - 20.0                      # окно последних ~20 секунд
+        while len(samples) > 2 and samples[0][0] < cutoff:
+            samples.pop(0)
+
         prev = getattr(self, "_eta", None)
-        # экспоненциальное сглаживание + не даём оценке расти в конце
-        self._eta = raw if prev is None else min(prev, prev * 0.6 + raw * 0.4) if raw < prev else prev * 0.7 + raw * 0.3
+        if overall <= 0.01 or elapsed < 4 or len(samples) < 2:
+            return tr("оцениваю время…", "estimating…")
+        t_old, ov_old = samples[0]
+        dt, dov = now - t_old, overall - ov_old
+        if dt < 1.5 or dov <= 1e-4:               # прогресс стоит — держим прошлую оценку
+            if prev is None:
+                return tr("оцениваю время…", "estimating…")
+            return tr("осталось ", "") + fmt_eta(prev) + tr("", " left")
+        raw = (1.0 - overall) / (dov / dt)        # по недавнему темпу (доля/сек)
+        # сглаживание; ближе к концу не даём оценке расти рывками
+        if prev is None:
+            self._eta = raw
+        elif raw < prev:
+            self._eta = prev * 0.6 + raw * 0.4
+        else:
+            self._eta = prev * 0.75 + raw * 0.25
         return tr("осталось ", "") + fmt_eta(self._eta) + tr("", " left")
 
     def toggle_fast(self) -> None:
@@ -3741,24 +4398,6 @@ class DownloadCenter(ctk.CTkToplevel):
         self.dl_jelly.reset_mood()
         self.prog.grid_remove()
 
-    def _byte_rate(self, what: str, done: int) -> float:
-        """Сглаженная скорость (байт/с); таймер сбрасывается на новом этапе/файле."""
-        now = time.perf_counter()
-        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
-            self._db_what = what
-            self._db_rate = 0.0
-            self._db_lt = now
-            self._db_lb = done
-        self._db_done = done
-        dt = now - getattr(self, "_db_lt", now)
-        if dt >= 0.4:
-            inst = (done - getattr(self, "_db_lb", done)) / dt
-            prev = getattr(self, "_db_rate", 0.0)
-            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
-            self._db_lt = now
-            self._db_lb = done
-        return getattr(self, "_db_rate", 0.0)
-
     def download_selected(self) -> None:
         if self.busy or not self.selected:
             return
@@ -3792,7 +4431,7 @@ class DownloadCenter(ctk.CTkToplevel):
                     ui(self.dl_jelly.bump, 0.06)
                     ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
                     sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
-                    rate = self._byte_rate(what, done)
+                    rate = _smooth_byte_rate(self, what, done)
                     if rate > 0:
                         sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
                         sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
@@ -3860,7 +4499,7 @@ class DownloadCenter(ctk.CTkToplevel):
 
 class BatteryPage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.bg = app.bg
         self.last_report: Optional[BatteryReport] = None
@@ -3878,15 +4517,20 @@ class BatteryPage(ctk.CTkFrame):
         self.status_dot.grid(row=0, column=1, padx=(0, 4))
         self.verdict = Badge(bar, tr("не проверено", "not checked"), "info")
         self.verdict.grid(row=0, column=2, padx=(0, 8))
-        link_button(bar, tr("Калибровка здоровья", "Calibrate health"),
-                    lambda: InfoDialog(self, tr("Калибровка здоровья", "Battery health calibration"),
-                                       calibration_guide())).grid(row=0, column=3)
-        link_button(bar, tr("Сообщение об АКБ", "Battery message"),
-                    lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
-                                       repair_guide())).grid(row=0, column=4)
-        link_button(bar, tr("Экспорт отчёта", "Export report"), self.export_report).grid(row=0, column=5)
+        # эти действия имеют смысл только после проверки — прячем их, пока отчёта нет
+        self.calib_link = link_button(bar, tr("Калибровка здоровья", "Calibrate health"),
+                                      lambda: InfoDialog(self, tr("Калибровка здоровья", "Battery health calibration"),
+                                                         calibration_guide()))
+        self.calib_link.grid(row=0, column=3)
+        self.msg_link = link_button(bar, tr("Сообщение об АКБ", "Battery message"),
+                                    lambda: InfoDialog(self, tr("Сообщение об аккумуляторе", "Battery message"),
+                                                       repair_guide()))
+        self.msg_link.grid(row=0, column=4)
+        self.export_link = link_button(bar, tr("Экспорт отчёта", "Export report"), self.export_report)
+        self.export_link.grid(row=0, column=5)
         self.check_btn = primary_button(bar, tr("Проверить", "Check"), self.refresh, width=130)
         self.check_btn.grid(row=0, column=6, padx=(8, 0))
+        self._bar_actions = (self.calib_link, self.msg_link, self.export_link, self.check_btn)
 
         # прокручиваемое тело — чтобы плитки, карточка здоровья, таблица, блок
         # замены и находки помещались при любом размере окна
@@ -4000,6 +4644,13 @@ class BatteryPage(ctk.CTkFrame):
         else:
             self.empty.grid_remove()
             self.body.grid()
+        # пока нет отчёта — верхние действия (ссылки + «Проверить») скрыты:
+        # проверку запускает центральная кнопка пустого состояния, без дубля
+        for w in getattr(self, "_bar_actions", ()):
+            try:
+                w.grid_remove() if empty else w.grid()
+            except tk.TclError:
+                pass
 
     def refresh(self) -> None:
         from iflasher.device import read_battery_report
@@ -4317,7 +4968,7 @@ class MultiRow(Card):
 
     def __init__(self, master, dev: DeviceState, firmwares: list[IpswInfo],
                  on_change: Callable[[], None]) -> None:
-        super().__init__(master, corner_radius=10)
+        super().__init__(master, corner_radius=10, elevate=False)  # в плотном списке тень лишняя
         self.dev = dev
         self.firmwares = firmwares
         self._on_change = on_change
@@ -4425,7 +5076,7 @@ class MultiRow(Card):
 
 class MultiPage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.bg = app.bg
         self.devices: list[DeviceState] = []
@@ -4453,8 +5104,9 @@ class MultiPage(ctk.CTkFrame):
                      text_color=TEXT).grid(row=0, column=1, sticky="w")
         self.toggle_btn = link_button(bar, tr("Снять все", "Unselect all"), self.toggle_all)
         self.toggle_btn.grid(row=0, column=1, padx=(8, 4))
-        ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11), text_color=MUTED).grid(
-            row=0, column=2, padx=(8, 4))
+        self.parallel_label = ctk.CTkLabel(bar, text=tr("Одновременно:", "At once:"), font=font(11),
+                                           text_color=MUTED)
+        self.parallel_label.grid(row=0, column=2, padx=(8, 4))
         self.parallel = ctk.CTkOptionMenu(bar, values=["1", "2", "3", "4"], width=60, font=font(12),
                                           fg_color=CARD, button_color=CARD, text_color=TEXT,
                                           dropdown_fg_color=CARD, dropdown_text_color=TEXT)
@@ -4491,7 +5143,7 @@ class MultiPage(ctk.CTkFrame):
         primary_button(self.empty, tr("Найти телефоны", "Find phones"), self.refresh, width=180).grid(row=4, column=0)
         self.empty.grid_remove()
 
-        act = ctk.CTkFrame(self, fg_color="transparent")
+        self.act_bar = act = ctk.CTkFrame(self, fg_color="transparent")
         act.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         act.grid_columnconfigure(1, weight=1)
         self.fetch_btn = secondary_button(act, tr("Докачать прошивки", "Get firmware"),
@@ -4502,6 +5154,10 @@ class MultiPage(ctk.CTkFrame):
         self.cancel_btn = link_button(self, tr("Отмена", "Cancel"), self.request_cancel)
         self.cancel_btn.grid(row=4, column=0, sticky="e", pady=(4, 0))
         self.cancel_btn.grid_remove()
+        # по умолчанию телефонов нет — показываем пустое состояние без лишних контролов
+        self.list.grid_remove()
+        self.empty.grid()
+        self._show_phone_controls(False)
 
     def on_show(self) -> None:
         if not self.devices and not self.busy:
@@ -4588,9 +5244,11 @@ class MultiPage(ctk.CTkFrame):
         if not devs and not self.busy:
             self.list.grid_remove()
             self.empty.grid()
+            self._show_phone_controls(False)
         else:
             self.empty.grid_remove()
             self.list.grid()
+            self._show_phone_controls(True)
         for i, d in enumerate(devs):
             fits = for_device(pool, d.product_type) if d.product_type else list(pool)
             row = MultiRow(self.list, d, fits, on_change=self.update_info)
@@ -4598,6 +5256,20 @@ class MultiPage(ctk.CTkFrame):
             if d.ecid:
                 self.rows[d.ecid] = row
         self.update_info()
+
+    def _show_phone_controls(self, on: bool) -> None:
+        """Пока телефонов нет — прячем контролы, которым нужны телефоны
+        (выбор, «одновременно», «Найти телефоны» сверху и нижнюю панель).
+        Ищет телефоны одна кнопка в центре пустого состояния — без дубля."""
+        for w in (getattr(self, "toggle_btn", None), getattr(self, "parallel_label", None),
+                  getattr(self, "parallel", None), getattr(self, "find_btn", None),
+                  getattr(self, "act_bar", None)):
+            if w is None:
+                continue
+            try:
+                w.grid() if on else w.grid_remove()
+            except tk.TclError:
+                pass
 
     def _selected_count(self) -> int:
         return sum(1 for r in self.rows.values() if r.active())
@@ -4956,7 +5628,7 @@ class FlashPage(ctk.CTkFrame):
     MULTI = "multi"
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -4971,8 +5643,6 @@ class FlashPage(ctk.CTkFrame):
                                            height=30)
         self.mode.set(self._one)
         self.mode.pack(side="left")
-        self.hint = ctk.CTkLabel(bar, text="", font=font(11), text_color=MUTED)
-        self.hint.pack(side="left", padx=12)
 
         holder = ctk.CTkFrame(self, fg_color="transparent")
         holder.grid(row=1, column=0, sticky="nsew")
@@ -4998,12 +5668,10 @@ class FlashPage(ctk.CTkFrame):
         self.current = which
         if which == self.MULTI:
             self.mode.set(self._many)
-            self.hint.configure(text=tr("Прошивка нескольких телефонов сразу", "Flash several phones at once"))
             self.app.multi_page.tkraise()
             self.app.multi_page.on_show()
         else:
             self.mode.set(self._one)
-            self.hint.configure(text=tr("Прошивка одного подключённого телефона", "Flash one connected phone"))
             self.app.fw_page.tkraise()
 
     def on_show(self) -> None:
@@ -5014,7 +5682,7 @@ class SettingsPage(ctk.CTkFrame):
     """Вкладка «Настройки»: параметры программы + блок «О программе»."""
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.cfg = app.cfg
         self.grid_columnconfigure(0, weight=1)
@@ -5030,7 +5698,9 @@ class SettingsPage(ctk.CTkFrame):
                                    "Program options and information about the app."),
                      font=font(12), text_color=MUTED, anchor="w").grid(row=1, column=0, sticky="w", pady=(0, 8))
 
-        row = 2  # сквозной счётчик строк в body
+        self._build_status_card(body).grid(row=2, column=0, sticky="ew", pady=(10, 2))
+
+        row = 3  # сквозной счётчик строк в body
 
         # ============ Оформление ============
         section_head(body, tr("Оформление", "Appearance")).grid(row=row, column=0, sticky="w", pady=(16, 8))
@@ -5141,11 +5811,6 @@ class SettingsPage(ctk.CTkFrame):
         self.notify_var = ctk.BooleanVar(value=bool(self.cfg.get("notify_done", True)))
         self._switch(right, self.notify_var, self.toggle_notify_done)
 
-        # текущая версия + проверить сейчас
-        _fr, left, right = self._row(upc, tr("Текущая версия", "Current version"), f"v{__version__}", icon="info")
-        secondary_button(right, tr("Проверить сейчас", "Check now"),
-                         lambda: self.app._check_update(silent=False), width=150).pack()
-
         # ============ Дополнительно ============
         section_head(body, tr("Дополнительно", "Advanced")).grid(row=row, column=0, sticky="w", pady=(20, 8))
         row += 1
@@ -5210,8 +5875,9 @@ class SettingsPage(ctk.CTkFrame):
         cards = ctk.CTkFrame(about, fg_color="transparent")
         cards.grid(row=5, column=0, sticky="ew", padx=14, pady=(0, 16))
         cards.grid_columnconfigure(0, weight=1)
-        for i, (name, sub_ru, sub_en, url) in enumerate(OTHER_PROJECTS):
-            ProjectCard(cards, name, tr(sub_ru, sub_en), url).grid(row=i, column=0, sticky="ew", pady=4)
+        for i, (name, sub_ru, sub_en, url, logo) in enumerate(OTHER_PROJECTS):
+            ProjectCard(cards, name, tr(sub_ru, sub_en), url, logo).grid(
+                row=i, column=0, sticky="ew", pady=4)
 
         self._set_folder_label()
 
@@ -5220,7 +5886,7 @@ class SettingsPage(ctk.CTkFrame):
         if not first:
             ctk.CTkFrame(parent, height=2, corner_radius=0, fg_color=DIVIDER).pack(fill="x", padx=18)
         fr = ctk.CTkFrame(parent, fg_color="transparent")
-        fr.pack(fill="x", padx=18, pady=14)
+        fr.pack(fill="x", padx=18, pady=11)
         fr.grid_columnconfigure(1, weight=1)
         if icon:
             box = ctk.CTkFrame(fr, width=34, height=34, corner_radius=9, fg_color=ACCENT_SOFT)
@@ -5236,6 +5902,158 @@ class SettingsPage(ctk.CTkFrame):
         right = ctk.CTkFrame(fr, fg_color="transparent")
         right.grid(row=0, column=2, sticky="e", padx=(16, 0))
         return fr, left, right
+
+    def _build_status_card(self, parent):
+        """Шапка «Готовность»: логотип, версия/платформа, быстрые кнопки и
+        пилюли готовности (найдены ли инструменты прошивки, выбрана ли папка)."""
+        card = Card(parent)
+        card.grid_columnconfigure(1, weight=1)
+
+        # логотип
+        try:
+            self._st_logo = tk.PhotoImage(file=asset_path("icon_256.png")).subsample(6, 6)
+            tk.Label(card, image=self._st_logo, bd=0, highlightthickness=0,
+                     bg=CARD[0] if ctk.get_appearance_mode().lower() == "light" else CARD[1]).grid(
+                row=0, column=0, rowspan=2, padx=(16, 12), pady=(16, 0), sticky="n")
+        except Exception:  # noqa: BLE001
+            pass
+
+        ctk.CTkLabel(card, text="iFlasher", font=font(18, True), text_color=TEXT,
+                     anchor="w").grid(row=0, column=1, sticky="sw", pady=(16, 0))
+        plat = f"{platform.system()} · Python {platform.python_version()}"
+        ctk.CTkLabel(card, text=f"v{__version__} · {plat}", font=font(11), text_color=MUTED,
+                     anchor="w").grid(row=1, column=1, sticky="nw", pady=(0, 2))
+
+        btns = ctk.CTkFrame(card, fg_color="transparent")
+        btns.grid(row=0, column=2, rowspan=2, sticky="e", padx=(12, 16), pady=(14, 0))
+        secondary_button(btns, tr("Проверить обновления", "Check updates"),
+                         lambda: self.app._check_update(silent=False), width=170).pack(pady=(0, 6))
+        secondary_button(btns, tr("Журнал ошибок", "Error log"),
+                         self._open_errlog, width=170).pack()
+
+        # пошаговый чек-лист готовности к прошивке
+        ctk.CTkFrame(card, height=2, corner_radius=0, fg_color=DIVIDER).grid(
+            row=2, column=0, columnspan=3, sticky="ew", padx=16, pady=(14, 0))
+        ctk.CTkLabel(card, text=tr("Готовность к прошивке", "Ready to flash"),
+                     font=font(12, True), text_color=MUTED, anchor="w").grid(
+            row=3, column=0, columnspan=3, sticky="w", padx=16, pady=(12, 2))
+        self._steps_box = ctk.CTkFrame(card, fg_color="transparent")
+        self._steps_box.grid(row=4, column=0, columnspan=3, sticky="ew", padx=16, pady=(0, 14))
+        self._steps_box.grid_columnconfigure(0, weight=1)
+        self._refresh_checklist()
+        return card
+
+    def _refresh_checklist(self) -> None:
+        """Перестроить чек-лист готовности (папка → инструменты → телефон)."""
+        box = getattr(self, "_steps_box", None)
+        if box is None:
+            return
+        try:
+            for w in box.winfo_children():
+                w.destroy()
+        except tk.TclError:
+            return
+
+        has_folder = bool(self.cfg.get("library"))
+        has_tools = bool(find_tool("idevicerestore")) and bool(find_tool("irecovery"))
+        has_device = getattr(self.app, "device", None) is not None
+        drv_needed, drv_ok, drv_detail = driver_status()
+
+        steps = [
+            (tr("Папка для прошивок выбрана", "Firmware folder is set"), has_folder,
+             "" if has_folder else tr("куда скачивать .ipsw", "where .ipsw files go"),
+             tr("Выбрать", "Choose"), self.choose_folder),
+            (tr("Инструменты прошивки найдены", "Flashing tools found"), has_tools,
+             "idevicerestore · irecovery" if has_tools
+             else tr("не найдены в системе", "not found on the system"), None, None),
+        ]
+        if drv_needed:
+            steps.append((
+                tr("Драйвер Apple USB установлен", "Apple USB driver installed"), drv_ok,
+                drv_detail if drv_ok else tr("без него телефон не определится",
+                                             "the phone won't be detected without it"),
+                None if drv_ok else tr("Установить", "Install"),
+                None if drv_ok else self._install_driver))
+        steps.append((
+            tr("iPhone подключён по USB", "iPhone connected over USB"), has_device,
+            "" if has_device else tr("подключите кабелем", "plug it in with a cable"),
+            tr("Обновить", "Refresh"), self.app.refresh_device))
+        # «текущий» шаг — первый незавершённый, его подсвечиваем
+        current = next((i for i, s in enumerate(steps) if not s[1]), -1)
+        for i, (label, done, hint, act, cmd) in enumerate(steps):
+            self._step_row(box, i, i + 1, label, done, hint, act, cmd, current == i)
+
+    def _install_driver(self) -> None:
+        """Помочь установить USB-драйвер: открыть официальную установку (Windows)
+        или показать команду установки usbmuxd (Linux)."""
+        if sys.platform == "win32":
+            if messagebox.askyesno(
+                    tr("Драйвер Apple USB", "Apple USB driver"),
+                    tr("Драйвер ставится вместе с приложением «Apple Devices» (или iTunes) от Apple. "
+                       "Открыть страницу установки сейчас?\n\nПосле установки переподключите телефон "
+                       "и нажмите «Обновить».",
+                       "The driver is installed together with Apple's \u00abApple Devices\u00bb app "
+                       "(or iTunes). Open the install page now?\n\nAfter installing, reconnect the "
+                       "phone and press \u00abRefresh\u00bb.")):
+                # официальная страница «Apple Devices» в Microsoft Store
+                try:
+                    os.startfile("ms-windows-store://pdp/?productid=9NP83LWLPZ9K")  # type: ignore[attr-defined]
+                except Exception:  # noqa: BLE001
+                    webbrowser.open("https://support.apple.com/118525")
+        elif sys.platform.startswith("linux"):
+            messagebox.showinfo(
+                tr("Установка usbmuxd", "Install usbmuxd"),
+                tr("Нужен пакет usbmuxd (libimobiledevice). Установите его командой для вашего "
+                   "дистрибутива, затем переподключите телефон:\n\n"
+                   "  Ubuntu/Debian:  sudo apt install usbmuxd libimobiledevice6\n"
+                   "  Fedora:         sudo dnf install usbmuxd libimobiledevice\n"
+                   "  Arch:           sudo pacman -S usbmuxd libimobiledevice",
+                   "You need the usbmuxd package (libimobiledevice). Install it with your "
+                   "distro's command, then reconnect the phone:\n\n"
+                   "  Ubuntu/Debian:  sudo apt install usbmuxd libimobiledevice6\n"
+                   "  Fedora:         sudo dnf install usbmuxd libimobiledevice\n"
+                   "  Arch:           sudo pacman -S usbmuxd libimobiledevice"))
+
+    def _step_row(self, parent, idx: int, num: int, label: str, done: bool,
+                  hint: str = "", action: Optional[str] = None,
+                  action_cmd=None, current: bool = False) -> None:
+        fr = ctk.CTkFrame(parent, fg_color=HOVER if current else "transparent", corner_radius=9)
+        fr.grid(row=idx, column=0, sticky="ew", pady=2)
+        fr.grid_columnconfigure(1, weight=1)
+        # кружок с номером/галочкой
+        badge_bg = BADGE["ok"][0] if done else (ACCENT_SOFT if current else BORDER)
+        badge_fg = BADGE["ok"][1] if done else (ACCENT if current else MUTED)
+        dot = ctk.CTkFrame(fr, width=24, height=24, corner_radius=12, fg_color=badge_bg)
+        dot.grid(row=0, column=0, padx=(8, 10), pady=7)
+        dot.grid_propagate(False)
+        ctk.CTkLabel(dot, text="✓" if done else str(num), font=font(12, True),
+                     text_color=badge_fg).place(relx=0.5, rely=0.5, anchor="center")
+        # текст + подсказка
+        txt = ctk.CTkFrame(fr, fg_color="transparent")
+        txt.grid(row=0, column=1, sticky="w")
+        ctk.CTkLabel(txt, text=label, font=font(12, True),
+                     text_color=TEXT if (done or current) else MUTED, anchor="w").pack(anchor="w")
+        if hint:
+            ctk.CTkLabel(txt, text=hint, font=font(10), text_color=MUTED, anchor="w").pack(anchor="w")
+        # действие (только для незавершённого шага, у которого оно есть)
+        if action and action_cmd and not done:
+            link_button(fr, action, action_cmd).grid(row=0, column=2, sticky="e", padx=(10, 10))
+
+    def _open_errlog(self) -> None:
+        if not errlog.LOG.exists():
+            messagebox.showinfo(tr("Журнал ошибок", "Error log"),
+                                tr("Ошибок пока не записано — это хорошо.",
+                                   "No errors logged yet — that's good."))
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(str(errlog.LOG))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(errlog.LOG)])
+            else:
+                subprocess.Popen(["xdg-open", str(errlog.LOG)])
+        except OSError as e:
+            messagebox.showerror(tr("Журнал ошибок", "Error log"), str(e))
 
     def _switch(self, right, var, command):
         """Единый стиль переключателя-тумблера."""
@@ -5322,6 +6140,7 @@ class SettingsPage(ctk.CTkFrame):
             self.cfg["library"] = folder
             save_config(self.cfg)
             self._set_folder_label()
+            self._refresh_checklist()
             # подхватим папку на вкладке «Прошивка», если она уже построена
             fw = getattr(self.app, "fw_page", None)
             if fw is not None and hasattr(fw, "set_folder_label"):
@@ -5347,6 +6166,7 @@ class SettingsPage(ctk.CTkFrame):
 
     def on_show(self) -> None:
         self._set_folder_label()
+        self._refresh_checklist()
         try:
             self.lang_seg.set("EN" if get_lang() == "en" else "RU")
             self.theme_seg.set(self.app._theme_labels.get(self.cfg.get("theme"),
@@ -5360,7 +6180,7 @@ class HistoryPage(ctk.CTkFrame):
     """Журнал выполненных прошивок: дата, устройство, версия, режим, результат."""
 
     def __init__(self, master, app: "App") -> None:
-        super().__init__(master, fg_color="transparent")
+        super().__init__(master, fg_color=BG)
         self.app = app
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(1, weight=1)
@@ -5370,30 +6190,34 @@ class HistoryPage(ctk.CTkFrame):
         bar.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(bar, text=tr("Журнал прошивок", "Flashing log"),
                      font=font(15, True), text_color=TEXT).grid(row=0, column=0, sticky="w")
-        link_button(bar, tr("Сохранить для поддержки", "Save for support"),
-                    self._save_report).grid(row=0, column=1, padx=(0, 10))
-        link_button(bar, tr("Открыть файл", "Open file"), self._open_file).grid(row=0, column=2, padx=(0, 4))
-        self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=110)
-        self.clear_btn.grid(row=0, column=3)
+        link_button(bar, tr("Журнал ошибок", "Error log"),
+                    self._open_errlog).grid(row=0, column=1, padx=(0, 10))
+        link_button(bar, tr("Сохранить в файл", "Save to file"),
+                    self._save_report).grid(row=0, column=2, padx=(0, 10))
+        primary_button(bar, tr("Отправить разработчику", "Send to developer"),
+                       self._send_to_dev, width=185).grid(row=0, column=3, padx=(0, 8))
+        self.clear_btn = secondary_button(bar, tr("Очистить", "Clear"), self._clear, danger=True, width=100)
+        self.clear_btn.grid(row=0, column=4)
 
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew")
         self.list.grid_columnconfigure(0, weight=1)
 
-    def _open_file(self) -> None:
-        p = history.HISTORY
-        if not p.exists():
-            messagebox.showinfo(tr("Журнал", "Log"), tr("Журнал пока пуст.", "The log is empty."))
+    def _open_errlog(self) -> None:
+        if not errlog.LOG.exists():
+            messagebox.showinfo(tr("Журнал ошибок", "Error log"),
+                                tr("Ошибок пока не записано — это хорошо.",
+                                   "No errors logged yet — that's good."))
             return
         try:
             if sys.platform.startswith("win"):
-                os.startfile(str(p))  # type: ignore[attr-defined]
+                os.startfile(str(errlog.LOG))  # type: ignore[attr-defined]
             elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(p)])
+                subprocess.Popen(["open", str(errlog.LOG)])
             else:
-                subprocess.Popen(["xdg-open", str(p)])
+                subprocess.Popen(["xdg-open", str(errlog.LOG)])
         except OSError as e:
-            messagebox.showerror(tr("Журнал", "Log"), str(e))
+            messagebox.showerror(tr("Журнал ошибок", "Error log"), str(e))
 
     def _build_report(self) -> str:
         """Диагностический отчёт для поддержки: версия, система, инструменты,
@@ -5433,6 +6257,9 @@ class HistoryPage(ctk.CTkFrame):
             L.append(fw_log or tr("пусто", "empty"))
         except (AttributeError, tk.TclError):
             L.append(tr("недоступно", "unavailable"))
+        L.append("")
+        L.append("== Журнал ошибок / Error log ==")
+        L.append(errlog.tail().strip() or tr("пусто", "empty"))
         return "\n".join(L) + "\n"
 
     def _save_report(self) -> None:
@@ -5452,6 +6279,48 @@ class HistoryPage(ctk.CTkFrame):
         messagebox.showinfo(tr("Отчёт сохранён", "Report saved"),
                             tr(f"Отчёт сохранён:\n{path}\n\nПрикрепите этот файл к сообщению в поддержку.",
                                f"Report saved:\n{path}\n\nAttach this file to your support message."))
+
+    def _send_to_dev(self) -> None:
+        """Отправить ошибки разработчику: копируем отчёт в буфер и открываем
+        заранее заполненную страницу нового issue на GitHub проекта."""
+        from urllib.parse import urlencode
+        report = self._build_report()
+        # копируем полный отчёт в буфер обмена — его вставят в issue или письмо
+        copied = False
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(report)
+            self.update_idletasks()
+            copied = True
+        except tk.TclError:
+            copied = False
+        title = f"iFlasher {__version__}: "
+        body = tr(
+            "**Что произошло:**\n(опишите, что делали и что пошло не так)\n\n"
+            f"**Версия:** {__version__}\n**Система:** {platform.platform()}\n\n"
+            "**Отчёт:** вставьте его сюда (Ctrl+V / ⌘V) — он уже скопирован в буфер обмена, "
+            "или приложите файл, сохранённый кнопкой «Сохранить в файл».",
+            "**What happened:**\n(describe what you did and what went wrong)\n\n"
+            f"**Version:** {__version__}\n**System:** {platform.platform()}\n\n"
+            "**Report:** paste it here (Ctrl+V / ⌘V) — it's already copied to the clipboard, "
+            "or attach the file saved with the “Save to file” button.")
+        url = ISSUES_NEW + "?" + urlencode({"title": title, "body": body})
+        if len(url) > 7500:   # на всякий случай — не раздуваем ссылку
+            url = ISSUES_NEW
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+        messagebox.showinfo(
+            tr("Отправить разработчику", "Send to developer"),
+            tr(("Отчёт " + ("скопирован в буфер обмена. " if copied else "")) +
+               "Откроется страница GitHub — вставьте отчёт в описание (Ctrl+V) и нажмите "
+               "«Submit new issue».\n\nНужен бесплатный аккаунт GitHub. Если его нет — "
+               "нажмите «Сохранить в файл» и пришлите файл разработчику.",
+               ("The report " + ("is copied to the clipboard. " if copied else "")) +
+               "A GitHub page will open — paste the report into the description (Ctrl+V) and "
+               "press “Submit new issue”.\n\nA free GitHub account is required. If you don't have "
+               "one — press “Save to file” and send the file to the developer."))
 
     def _clear(self) -> None:
         if not messagebox.askyesno(tr("Очистить журнал", "Clear log"),
@@ -5554,6 +6423,7 @@ class App(ctk.CTk):
         self._reduce_motion = bool(self.cfg.get("reduce_motion", False))
         set_reduce_motion(self._reduce_motion)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        errlog.install(self)   # записывать необработанные сбои и ошибки интерфейса в журнал
         self._focused = True
         self.bind("<FocusIn>", self._on_focus_in, add="+")
         self.bind("<FocusOut>", self._on_focus_out, add="+")
@@ -5644,18 +6514,18 @@ class App(ctk.CTk):
         self.grid_rowconfigure(4, weight=1)
 
         # верхняя панель: логотип + вкладки + язык + тема
-        top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=58)
+        top = ctk.CTkFrame(self, fg_color=SIDEBAR, corner_radius=0, height=50)
         top.grid(row=0, column=0, sticky="ew")
         top.grid_propagate(False)
         self._load_marks()
         self.logo = tk.Label(top, bd=0, highlightthickness=0, takefocus=0)
-        self.logo.pack(side="left", padx=(16, 6))
+        self.logo.pack(side="left", padx=(14, 6))
         self._apply_logo()
-        ctk.CTkLabel(top, text="iFlasher", font=font(17, True), text_color=TEXT).pack(side="left", padx=(0, 6))
-        ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 20))
+        ctk.CTkLabel(top, text="iFlasher", font=font(16, True), text_color=TEXT).pack(side="left", padx=(0, 5))
+        ctk.CTkLabel(top, text=f"v{__version__}", font=font(10), text_color=MUTED).pack(side="left", padx=(0, 18))
         # вкладки на единой «дорожке» — читаются как один сегментированный блок
         nav_wrap = ctk.CTkFrame(top, fg_color=BORDER, corner_radius=12)
-        nav_wrap.pack(side="left", pady=9)
+        nav_wrap.pack(side="left", pady=6)
         self.nav = {}
         for key in TAB_KEYS:
             b = TabButton(nav_wrap, TAB_ICONS[key], _tab_label(key), lambda k=key: self.show_page(k))
@@ -5714,16 +6584,16 @@ class App(ctk.CTk):
         self.driver_bar.grid_remove()
 
         # полоса устройства (видна всегда)
-        strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=44, border_width=0)
+        strip = ctk.CTkFrame(self, fg_color=CARD, corner_radius=0, height=38, border_width=0)
         strip.grid(row=3, column=0, sticky="ew")
         strip.grid_propagate(False)
-        self.dot = ctk.CTkLabel(strip, text="●", font=font(14), text_color=MUTED)
+        self.dot = ctk.CTkLabel(strip, text="●", font=font(13), text_color=MUTED)
         self.dot.pack(side="left", padx=(20, 8))
         self.strip_text = ctk.CTkLabel(strip, text=tr("Поиск устройства…", "Searching for device…"),
                                        font=font(12), text_color=TEXT)
         self.strip_text.pack(side="left")
         secondary_button(strip, tr("Обновить", "Refresh"), self.refresh_device, width=110).pack(
-            side="right", padx=16, pady=6)
+            side="right", padx=16, pady=4)
 
         # контент
         content = ctk.CTkFrame(self, fg_color="transparent")

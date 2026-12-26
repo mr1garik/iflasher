@@ -59,6 +59,33 @@ def find_tool(name: str) -> Optional[str]:
     return shutil.which(name) or next((str(Path(d) / name) for d in extra if (Path(d) / name).is_file()), None)
 
 
+def driver_status() -> tuple[bool, bool, str]:
+    """Состояние USB-драйвера для связи с iPhone.
+
+    Возвращает (needed, ok, detail):
+      needed — нужен ли отдельный драйвер на этой ОС;
+      ok     — найден ли он;
+      detail — короткое пояснение для пользователя.
+    macOS: драйвер встроен. Windows: Apple Mobile Device USB Driver.
+    Linux: usbmuxd (libimobiledevice).
+    """
+    if sys.platform == "darwin":
+        return (False, True, "встроен в macOS")
+    if sys.platform == "win32":
+        candidates = []
+        for var in ("CommonProgramFiles", "CommonProgramFiles(x86)", "ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(var)
+            if base:
+                candidates.append(Path(base) / "Apple" / "Mobile Device Support")
+                candidates.append(Path(base) / "Apple" / "Apple Application Support")
+        ok = any(p.exists() for p in candidates)
+        return (True, ok, "Apple Mobile Device USB Driver")
+    # Linux: usbmuxd должен быть установлен и доступен
+    ok = bool(shutil.which("usbmuxd")) or Path("/var/run/usbmuxd").exists() \
+        or Path("/run/usbmuxd").exists()
+    return (True, ok, "usbmuxd (libimobiledevice)")
+
+
 def _no_window() -> dict:
     # На Windows не показывать чёрное окно консоли у дочерних процессов.
     return {"creationflags": 0x08000000} if sys.platform == "win32" else {}
@@ -277,7 +304,14 @@ def _step_names() -> dict:
 
 
 # Доли шагов в общей полосе прогресса (примерно по времени).
-STEP_WEIGHTS = {0: 3, 1: 7, 2: 45, 3: 20, 4: 15, 5: 7, 6: 3}
+# ВАЖНО: числовой код шага idevicerestore ≠ порядку во времени.
+# Коды (src/idevicerestore.h): 0 detect, 1 prepare, 2 upload_fs, 3 verify_fs,
+# 4 flash_fw, 5 flash_bb, 6 fud, 7 upload_img. Но upload_img(7) по факту идёт
+# ВНУТРИ передачи данных (restore.c), а не после всего, — если считать «готово»
+# как сумму кодов < 7, полоса прыгает к 100% в середине прошивки. Поэтому порядок
+# задаём явно, по времени, а не по номеру кода.
+STEP_ORDER = [0, 1, 2, 7, 3, 4, 5, 6]
+STEP_WEIGHTS = {0: 3, 1: 7, 2: 40, 7: 10, 3: 18, 4: 12, 5: 6, 6: 4}
 
 _PROGRESS_RE = re.compile(r"^progress:\s+(\d+)\s+([0-9.]+)")
 
@@ -379,9 +413,20 @@ class ProgressEvent:
 
 
 def overall_progress(step: int, fraction: float) -> float:
+    """Доля общей полосы (0..0.99) по шагу и его внутренней доле.
+    Считаем «пройдено» по порядку во времени (STEP_ORDER), а не по номеру кода,
+    и НИКОГДА не возвращаем ровно 1.0 из парсера — честные 100% ставит только
+    успешное завершение процесса (иначе полоса ложно упирается в конец)."""
     total = sum(STEP_WEIGHTS.values())
-    done = sum(w for s, w in STEP_WEIGHTS.items() if s < step)
-    return min(1.0, (done + STEP_WEIGHTS.get(step, 0) * max(0.0, min(fraction, 1.0))) / total)
+    frac = max(0.0, min(fraction, 1.0))
+    if step in STEP_ORDER:
+        pos = STEP_ORDER.index(step)
+        done = sum(STEP_WEIGHTS[s] for s in STEP_ORDER[:pos])
+        cur = STEP_WEIGHTS[step]
+    else:  # неизвестный код — не прыгаем в конец
+        done = min(sum(w for s, w in STEP_WEIGHTS.items() if s < step), total - 1)
+        cur = 0
+    return max(0.0, min(0.99, (done + cur * frac) / total))
 
 
 def parse_progress_line(line: str) -> Optional[ProgressEvent]:

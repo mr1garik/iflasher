@@ -17,6 +17,7 @@ from iflasher.i18n import tr
 REPO = "mr1garik/iflasher"
 RELEASES_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{REPO}/releases/latest"
+ISSUES_NEW = f"https://github.com/{REPO}/issues/new"
 
 
 @dataclass
