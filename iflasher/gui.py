@@ -2074,37 +2074,6 @@ class IconSegment(ctk.CTkFrame):
             ic.set_bg(CARD if on else self._track)
 
 
-class PhoneIcon(ctk.CTkFrame):
-    def __init__(self, master, size: int = 56) -> None:
-        super().__init__(master, width=size, height=size, corner_radius=12, fg_color=ACCENT_SOFT)
-        self.grid_propagate(False)
-        self.body = ctk.CTkFrame(self, width=size // 2 - 2, height=int(size * 0.62), corner_radius=6,
-                                 border_width=3, fg_color="transparent", border_color=ACCENT)
-        self.body.place(relx=0.5, rely=0.5, anchor="center")
-
-    def set_active(self, active: bool) -> None:
-        self.configure(fg_color=ACCENT_SOFT if active else HOVER)
-        self.body.configure(border_color=ACCENT if active else MUTED)
-
-
-# Модели с кнопкой «Домой» (Touch ID) и с «Динамическим островом»; остальное — чёлка.
-_HOME_BUTTON = {"iPhone9,1", "iPhone9,2", "iPhone9,3", "iPhone9,4",          # 7 / 7 Plus
-                "iPhone10,1", "iPhone10,2", "iPhone10,4", "iPhone10,5",      # 8 / 8 Plus
-                "iPhone12,8", "iPhone14,6"}                                   # SE 2 / SE 3
-_DYNAMIC_ISLAND = {"iPhone15,2", "iPhone15,3",                               # 14 Pro / Pro Max
-                   "iPhone15,4", "iPhone15,5",                               # 15 / 15 Plus
-                   "iPhone16,1", "iPhone16,2",                               # 15 Pro / Pro Max
-                   "iPhone17,1", "iPhone17,2", "iPhone17,3", "iPhone17,4", "iPhone17,5"}
-
-
-def phone_face(product_type: Optional[str]) -> str:
-    if product_type in _HOME_BUTTON:
-        return "home"
-    if product_type in _DYNAMIC_ISLAND:
-        return "island"
-    return "notch"
-
-
 # Блок камер на задней панели: 1 камера (7/8/SE, 6s), 3 камеры (Pro / Pro Max),
 # остальное — 2 камеры (X/XS/11/12/13/14/15/16 и Plus-модели с двумя камерами).
 _SINGLE_CAM = {"iPhone8,1", "iPhone8,2", "iPhone8,4",                         # 6s / 6s Plus / SE 1
@@ -2766,6 +2735,28 @@ def _col_titles() -> list[str]:
             tr("Модели", "Models"), tr("Статус", "Status")]
 
 
+def _smooth_byte_rate(owner, what: str, done: int) -> float:
+    """Сглаженная скорость (байт/с) по приращению за время.
+
+    Таймер сбрасывается на новом этапе (what меняется) или новом файле
+    (счётчик байт пошёл назад). Состояние хранится на объекте owner."""
+    now = time.perf_counter()
+    if what != getattr(owner, "_db_what", None) or done < getattr(owner, "_db_done", 0):
+        owner._db_what = what
+        owner._db_rate = 0.0
+        owner._db_lt = now
+        owner._db_lb = done
+    owner._db_done = done
+    dt = now - getattr(owner, "_db_lt", now)
+    if dt >= 0.4:
+        inst = (done - getattr(owner, "_db_lb", done)) / dt
+        prev = getattr(owner, "_db_rate", 0.0)
+        owner._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
+        owner._db_lt = now
+        owner._db_lb = done
+    return getattr(owner, "_db_rate", 0.0)
+
+
 class FirmwarePage(ctk.CTkFrame):
     def __init__(self, master, app: "App") -> None:
         super().__init__(master, fg_color="transparent")
@@ -3410,32 +3401,11 @@ class FirmwarePage(ctk.CTkFrame):
             self.prog_jelly.bump(0.06)
             self.prog_pct.configure(text=f"{done * 100 // total}%")
             sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
-            rate = self._byte_rate(what, done)
+            rate = _smooth_byte_rate(self, what, done)
             if rate > 0:
                 sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
                 sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
             self.prog_sub.configure(text=sub)
-
-    def _byte_rate(self, what: str, done: int) -> float:
-        """Сглаженная скорость загрузки (байт/с) по приращению за время.
-
-        Таймер сбрасывается на новом этапе (what меняется) или новом файле
-        (счётчик байт пошёл назад)."""
-        now = time.perf_counter()
-        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
-            self._db_what = what
-            self._db_rate = 0.0
-            self._db_lt = now
-            self._db_lb = done
-        self._db_done = done
-        dt = now - getattr(self, "_db_lt", now)
-        if dt >= 0.4:
-            inst = (done - getattr(self, "_db_lb", done)) / dt
-            prev = getattr(self, "_db_rate", 0.0)
-            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
-            self._db_lt = now
-            self._db_lb = done
-        return getattr(self, "_db_rate", 0.0)
 
     def _offer_backup(self) -> bool:
         """Перед стиранием предлагаем сделать резервную копию.
@@ -4426,24 +4396,6 @@ class DownloadCenter(ctk.CTkToplevel):
         self.dl_jelly.reset_mood()
         self.prog.grid_remove()
 
-    def _byte_rate(self, what: str, done: int) -> float:
-        """Сглаженная скорость (байт/с); таймер сбрасывается на новом этапе/файле."""
-        now = time.perf_counter()
-        if what != getattr(self, "_db_what", None) or done < getattr(self, "_db_done", 0):
-            self._db_what = what
-            self._db_rate = 0.0
-            self._db_lt = now
-            self._db_lb = done
-        self._db_done = done
-        dt = now - getattr(self, "_db_lt", now)
-        if dt >= 0.4:
-            inst = (done - getattr(self, "_db_lb", done)) / dt
-            prev = getattr(self, "_db_rate", 0.0)
-            self._db_rate = inst if prev <= 0 else prev * 0.7 + inst * 0.3
-            self._db_lt = now
-            self._db_lb = done
-        return getattr(self, "_db_rate", 0.0)
-
     def download_selected(self) -> None:
         if self.busy or not self.selected:
             return
@@ -4477,7 +4429,7 @@ class DownloadCenter(ctk.CTkToplevel):
                     ui(self.dl_jelly.bump, 0.06)
                     ui(self.prog_pct.configure, {"text": f"{done * 100 // total}%"})
                     sub = f"{what} {human_size(done)} " + tr("из", "of") + f" {human_size(total)}"
-                    rate = self._byte_rate(what, done)
+                    rate = _smooth_byte_rate(self, what, done)
                     if rate > 0:
                         sub += "   ·   " + human_size(int(rate)) + "/" + tr("с", "s")
                         sub += "   ·   " + tr("осталось ", "") + fmt_eta((total - done) / rate) + tr("", " left")
@@ -6248,21 +6200,6 @@ class HistoryPage(ctk.CTkFrame):
         self.list = ctk.CTkScrollableFrame(self, fg_color="transparent")
         self.list.grid(row=1, column=0, sticky="nsew")
         self.list.grid_columnconfigure(0, weight=1)
-
-    def _open_file(self) -> None:
-        p = history.HISTORY
-        if not p.exists():
-            messagebox.showinfo(tr("Журнал", "Log"), tr("Журнал пока пуст.", "The log is empty."))
-            return
-        try:
-            if sys.platform.startswith("win"):
-                os.startfile(str(p))  # type: ignore[attr-defined]
-            elif sys.platform == "darwin":
-                subprocess.Popen(["open", str(p)])
-            else:
-                subprocess.Popen(["xdg-open", str(p)])
-        except OSError as e:
-            messagebox.showerror(tr("Журнал", "Log"), str(e))
 
     def _open_errlog(self) -> None:
         if not errlog.LOG.exists():
