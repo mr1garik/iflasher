@@ -1574,9 +1574,15 @@ class Background:
                     cb()
                 except tk.TclError:
                     pass  # виджет мог быть уничтожен при смене языка
+                except Exception as e:  # noqa: BLE001
+                    # любая иная ошибка в UI-колбэке не должна рвать цикл опроса,
+                    # иначе обновления из потоков (прогресс и т.п.) замрут навсегда
+                    errlog.record("UI-колбэк из потока", e)
         except queue.Empty:
             pass
-        self.root.after(100, self._poll)
+        finally:
+            # цикл опроса обязан перезапуститься при любом исходе
+            self.root.after(100, self._poll)
 
     def ui(self, fn: Callable, *args) -> None:
         self.q.put(lambda: fn(*args))
