@@ -1972,13 +1972,12 @@ class TabButton(ctk.CTkFrame):
 
     def set_active(self, on: bool) -> None:
         self.active = on
-        # активная — белая плашка с тонкой АКЦЕНТНОЙ рамкой (ярче прежней бледной),
-        # чётко «выбранная» и в фирменном цвете
-        self.configure(fg_color=CARD if on else "transparent",
-                       border_width=1 if on else 0, border_color=ACCENT)
-        self.lbl.configure(text_color=ACCENT if on else MUTED)
-        self.ic.set_tone("accent" if on else "muted")
-        self.ic.set_bg(CARD if on else self.base_bg)
+        # активная — залитая оранжевая плашка с белым текстом: чётко «выбрана»,
+        # ярко выделяется на светлой дорожке и оживляет верхнюю панель
+        self.configure(fg_color=ACCENT if on else "transparent", border_width=0)
+        self.lbl.configure(text_color=ACCENT_TEXT if on else MUTED)
+        self.ic.set_tone("on_accent" if on else "muted")
+        self.ic.set_bg(ACCENT if on else self.base_bg)
 
     def _hover(self, on: bool) -> None:
         if self.active:
