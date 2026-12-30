@@ -2973,6 +2973,10 @@ class FirmwarePage(ctk.CTkFrame):
         self.prog.grid_remove()
 
     # --- сцена погружения (фон во время прошивки) ---
+    def _use_dive(self) -> bool:
+        """Сцену «Кусто» показываем только если выбрана в настройках; иначе — медуза."""
+        return self.app.cfg.get("mascot") == "cousteau"
+
     def _start_dive(self, title: str) -> None:
         if self._dive is None:
             self._dive = DiveVisual(self, self)
@@ -3002,10 +3006,10 @@ class FirmwarePage(ctk.CTkFrame):
             self._pct_shown = 0.0
             self._overall_shown = 0.0
             self._last_step = None
-            if _HAVE_JELLY_PIL:
+            if _HAVE_JELLY_PIL and self._use_dive():
                 self._start_dive(title)
                 return
-            # запасной путь без Pillow — прежняя карточка прогресса
+            # по умолчанию (и без Pillow) — карточка прогресса с медузой-маскотом
             self.prog_title.configure(text=title)
             self.prog_sub.configure(text="")
             self.prog_pct.configure(text="")
@@ -5757,6 +5761,20 @@ class SettingsPage(ctk.CTkFrame):
         self.motion_var = ctk.BooleanVar(value=bool(self.cfg.get("reduce_motion", False)))
         self._switch(right, self.motion_var, self.toggle_reduce_motion)
 
+        # маскот на экране прошивки: медуза (по умолчанию) или сцена «Кусто»
+        _fr, left, right = self._row(
+            look, tr("Маскот на прошивке", "Flashing mascot"),
+            tr("Медуза — по умолчанию. «Кусто» включает сцену погружения во время прошивки.",
+               "Jellyfish by default. “Cousteau” turns on the dive scene while flashing."),
+            icon="info")
+        self.mascot_seg = ctk.CTkSegmentedButton(
+            right, values=[tr("Медуза", "Jellyfish"), tr("Кусто", "Cousteau")],
+            command=self.set_mascot, font=font(12), fg_color=BORDER, unselected_color=BORDER,
+            text_color=TEXT, selected_color=CARD, selected_hover_color=CARD, height=32)
+        self.mascot_seg.set(tr("Кусто", "Cousteau") if self.cfg.get("mascot") == "cousteau"
+                            else tr("Медуза", "Jellyfish"))
+        self.mascot_seg.pack()
+
         # ============ Прошивки ============
         section_head(body, tr("Прошивки", "Firmware")).grid(row=row, column=0, sticky="w", pady=(20, 8))
         row += 1
@@ -6161,6 +6179,11 @@ class SettingsPage(ctk.CTkFrame):
 
     def toggle_notify_done(self) -> None:
         self.cfg["notify_done"] = bool(self.notify_var.get())
+        save_config(self.cfg)
+
+    def set_mascot(self, label: str) -> None:
+        """Маскот экрана прошивки: медуза (по умолчанию) или сцена «Кусто»."""
+        self.cfg["mascot"] = "cousteau" if label == tr("Кусто", "Cousteau") else "jelly"
         save_config(self.cfg)
 
     def toggle_reduce_motion(self) -> None:
