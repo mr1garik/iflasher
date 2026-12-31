@@ -16,10 +16,22 @@
 | Система | Файл |
 |---|---|
 | 🪟 **Windows 10/11** | `iFlasher-Setup-Windows.exe` — обычный установщик. Нужны **Apple Devices** (Microsoft Store) или **iTunes**. |
-| 🍎 **Mac (Apple Silicon — M1/M2/M3/M4)** | `iFlasher-macOS-AppleSilicon.dmg`. Первый запуск: правый клик → «Открыть». |
+| 🍎 **Mac (Apple Silicon — M1/M2/M3/M4)** | `iFlasher-macOS-AppleSilicon.dmg`. Приложение без подписи Apple — см. «Первый запуск на macOS» ниже. |
 | 🐧 **Linux (x86_64)** | `iFlasher-Linux-x86_64.tar.gz`. Нужны системные `libimobiledevice-utils` и `idevicerestore` (`sudo apt install libimobiledevice-utils idevicerestore`). |
 
 > Файлы — внизу страницы, в разделе **Assets**.
+
+### 🍎 Первый запуск на macOS
+
+Приложение пока **без подписи Apple**, поэтому при первом открытии система может предупредить, что разработчик не проверен. Это нормально — сделайте одно из двух:
+
+- **macOS 14 и старше:** правый клик по `iFlasher.app` → **«Открыть»** → в диалоге ещё раз **«Открыть»**.
+- **macOS 15 (Sequoia) и новее:** двойной клик (появится предупреждение) → **Системные настройки → Конфиденциальность и безопасность** → внизу кнопка **«Открыть всё равно»**.
+
+Если видите «программа повреждена» — выполните в Терминале:
+```
+xattr -dr com.apple.quarantine /Applications/iFlasher.app
+```
 
 ## ✨ Что нового в 0.11.33
 

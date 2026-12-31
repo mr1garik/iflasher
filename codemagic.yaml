@@ -61,6 +61,13 @@ workflows:
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $V" "$PL" \
             || /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $V" "$PL"
           /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PL"
+      - name: Переподпись (ad-hoc)
+        script: |
+          # Правка Info.plist ломает ad-hoc подпись от PyInstaller, а Apple Silicon
+          # не запускает бандл с невалидной подписью («программа повреждена»).
+          # Переподписываем ad-hoc (без сертификата), чтобы печать снова сошлась.
+          codesign --force --deep --sign - dist/iFlasher.app
+          codesign --verify --deep --strict --verbose=2 dist/iFlasher.app
       - name: Образ .dmg
         script: |
           mkdir -p dmg && cp -R dist/iFlasher.app dmg/ && ln -s /Applications dmg/Applications
