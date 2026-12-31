@@ -2517,7 +2517,7 @@ class DevicePage(ctk.CTkFrame):
     def _build_welcome(self, master) -> ctk.CTkFrame:
         w = ctk.CTkFrame(master, fg_color="transparent")
         w.grid_columnconfigure(0, weight=1)
-        w.grid_rowconfigure(1, weight=1)
+        w.grid_rowconfigure(2, weight=1)
 
         # приветственный баннер первого запуска — показывается один раз
         self.intro = ctk.CTkFrame(w, fg_color=ACCENT_SOFT, corner_radius=12,
@@ -2547,8 +2547,17 @@ class DevicePage(ctk.CTkFrame):
         if self.app.cfg.get("seen_intro"):
             self.intro.grid_remove()
 
+        # баннер «другие проекты» — показывается один раз на версию (после обновления)
+        self.projects_banner = self._build_projects_banner(w)
+        self.projects_banner.grid(row=1, column=0, sticky="ew", pady=(0, 14))
+        if self.app.cfg.get("projects_seen") == __version__:
+            self.projects_banner.grid_remove()
+        else:
+            self.app.cfg["projects_seen"] = __version__
+            save_config(self.app.cfg)
+
         inner = ctk.CTkFrame(w, fg_color="transparent")
-        inner.grid(row=1, column=0, sticky="nsew")
+        inner.grid(row=2, column=0, sticky="nsew")
         inner.grid_columnconfigure(0, weight=1)
 
         head = ctk.CTkFrame(inner, fg_color="transparent")
@@ -2631,6 +2640,43 @@ class DevicePage(ctk.CTkFrame):
         save_config(self.app.cfg)
         try:
             self.intro.grid_remove()
+        except tk.TclError:
+            pass
+
+    def _build_projects_banner(self, master) -> ctk.CTkFrame:
+        """Баннер со ссылками на другие проекты автора (iActivator и др.).
+
+        Показывается один раз на версию — чтобы напомнить после обновления,
+        но не мозолить глаза при каждом запуске."""
+        b = ctk.CTkFrame(master, fg_color=ACCENT_SOFT, corner_radius=12,
+                         border_width=1, border_color=ACCENT)
+        b.grid_columnconfigure(0, weight=1)
+        top = ctk.CTkFrame(b, fg_color="transparent")
+        top.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 2))
+        top.grid_columnconfigure(0, weight=1)
+        ctk.CTkLabel(top, text=tr("Другие наши проекты", "Our other projects"),
+                     font=font(15, True), text_color=TEXT, anchor="w").grid(row=0, column=0, sticky="w")
+        ctk.CTkButton(top, text="\u2715", width=28, height=28, corner_radius=14,
+                      fg_color="transparent", hover_color=CARD, text_color=MUTED,
+                      command=self._dismiss_projects).grid(row=0, column=1, sticky="e")
+        ctk.CTkLabel(b, text=tr("Возможно, пригодятся — нажмите, чтобы открыть:",
+                                "You might find these useful — click to open:"),
+                     font=font(11), text_color=MUTED, anchor="w").grid(
+            row=1, column=0, sticky="w", padx=14, pady=(0, 8))
+        cards = ctk.CTkFrame(b, fg_color="transparent")
+        cards.grid(row=2, column=0, sticky="ew", padx=12, pady=(0, 12))
+        cards.grid_columnconfigure(0, weight=1)
+        for i, (name, sub_ru, sub_en, url, logo) in enumerate(OTHER_PROJECTS):
+            ProjectCard(cards, name, tr(sub_ru, sub_en), url, logo).grid(
+                row=i, column=0, sticky="ew", pady=4)
+        return b
+
+    def _dismiss_projects(self) -> None:
+        """Скрыть баннер проектов и не показывать до следующего обновления."""
+        self.app.cfg["projects_seen"] = __version__
+        save_config(self.app.cfg)
+        try:
+            self.projects_banner.grid_remove()
         except tk.TclError:
             pass
 
