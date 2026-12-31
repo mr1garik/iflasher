@@ -84,6 +84,13 @@ def _as_int(value: Any) -> Optional[int]:
         return None
 
 
+def _as_float(value: Any) -> Optional[float]:
+    try:
+        return None if value is None else float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _as_bool(value: Any) -> Optional[bool]:
     return None if value is None else bool(value)
 
@@ -132,7 +139,7 @@ def parse_battery(ioreg: dict[str, Any], device_values: Optional[dict[str, Any]]
         _lookup(ioreg, "AppleRawMaxCapacity", "NominalChargeCapacity", "FullChargeCapacity")
     )
     report.level_percent = _as_int(_lookup(ioreg, "CurrentCapacity"))
-    temperature = _lookup(ioreg, "Temperature")
+    temperature = _as_float(_lookup(ioreg, "Temperature"))
     report.temperature_c = None if temperature is None else round(temperature / 100, 1)
     report.voltage_mv = _as_int(_lookup(ioreg, "Voltage", "AppleRawBatteryVoltage"))
     report.is_charging = _as_bool(ioreg.get("IsCharging"))

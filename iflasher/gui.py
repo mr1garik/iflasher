@@ -3561,8 +3561,9 @@ class FirmwarePage(ctk.CTkFrame):
         self.bg.run(work, done, fail)
 
     def _show_flash(self, ev: ProgressEvent) -> None:
-        # полоса только растёт: внеочередные/повторные события не дёргают её назад
-        shown = max(getattr(self, "_overall_shown", 0.0), ev.overall)
+        # полоса только растёт: внеочередные/повторные события не дёргают её назад;
+        # вход ограничиваем 0–100% — счётчик не покажет «103%» при кривом событии
+        shown = max(getattr(self, "_overall_shown", 0.0), min(1.0, max(0.0, ev.overall)))
         self._overall_shown = shown
         step_changed = ev.step_name != getattr(self, "_last_step", None)
         if step_changed:
