@@ -48,7 +48,7 @@ from iflasher.i18n import get_lang, set_lang, tr
 from iflasher.ipsw import IpswError, IpswInfo, for_device, inspect_ipsw, scan_library, version_tuple
 from iflasher.catalog import fetch_firmwares, latest_signed
 from iflasher.download import Cancelled
-from iflasher.models import IPHONE_NAMES, model_name, phone_art_id
+from iflasher.models import IPHONE_NAMES, model_name, phone_art_id, phone_asset_id
 from iflasher.restore import (DeviceState, Mode, ProgressEvent, cached_firmwares, choose_cache_dir,
                               clear_cache, detect_device, dfu_guide, driver_status, enter_recovery,
                               exit_recovery, find_tool, is_cached, list_devices, preflight, run_flash,
@@ -2119,8 +2119,83 @@ class PhoneVisual(ctk.CTkCanvas):
         self.product: Optional[str] = None
         self.title = ""
         self.connected = False
+        self.side = "back"      # сторона iActivator-арта: back / front (можно перевернуть)
+        self._has_asset = False  # показывается ли сейчас реалистичный арт (его можно вертеть)
         self._art_ref = None    # держим ссылку на картинку, иначе Tk её соберёт
+        self._fit_h = -1        # последняя высота, под которую вписан арт
         self.after(0, self.draw)  # нарисовать силуэт сразу, не показывать белый холст
+        self.bind("<Button-1>", lambda _e: self.flip())
+        self.bind("<Configure>", self._on_configure)
+        try:
+            self.configure(cursor="hand2")
+        except tk.TclError:
+            pass
+
+    def flip(self) -> None:
+        """Перевернуть телефон перёд ↔ зад (работает, когда показан реалистичный арт)."""
+        if not self._has_asset:
+            return
+        self.side = "front" if self.side == "back" else "back"
+        self.draw()
+
+    def _on_configure(self, ev) -> None:
+        """Карточка сжимает строку телефона — перевписываем арт по новой высоте,
+        чтобы он уменьшался целиком, а не обрезался."""
+        if not self._has_asset or ev.height <= 4:
+            return
+        if abs(ev.height - self._fit_h) <= 3:
+            return
+        self._render_asset(ev.width, ev.height)
+
+    _ASSET_H = 196   # желаемая высота телефона в карточке (просторное окно)
+
+    def _load_asset(self, asset_id: str, side: str, target_h: int):
+        """Реалистичный iActivator-арт модели (PNG, сторона back/front).
+
+        Исходник крупный (400×800); через PIL ужимаем ровно под target_h —
+        телефон всегда виден целиком и чётко, без обрезки.
+        """
+        target_h = max(24, int(target_h))
+        key = ("iact", asset_id, side, target_h)
+        img = PhoneVisual._art_cache.get(key)
+        if img is None:
+            img = False
+            path = asset_path(f"phones/{asset_id}_{side}.png")
+            try:
+                if _HAVE_JELLY_PIL:
+                    im = _PILImage.open(path)
+                    w, h = im.size
+                    target_w = max(1, round(target_h * w / h))
+                    im = im.resize((target_w, target_h), _PILImage.LANCZOS)
+                    img = _PILImageTk.PhotoImage(im)
+                else:  # запасной путь без PIL — приблизительная подвыборка
+                    raw = tk.PhotoImage(file=path)
+                    factor = max(1, int(round(raw.height() / target_h)))
+                    img = raw.subsample(factor, factor) if factor > 1 else raw
+            except Exception:  # noqa: BLE001
+                img = False
+            PhoneVisual._art_cache[key] = img
+        return img or None
+
+    def _render_asset(self, w: int, h: int) -> bool:
+        """Нарисовать реалистичный арт, вписав его по высоте доступной области."""
+        asid = phone_asset_id(self.product)
+        if not asid:
+            return False
+        s = self._scale()
+        cap = int(round(self._ASSET_H * s))          # не крупнее желаемого
+        th = max(24, min(h - 6, cap))                # и не выше, чем доступно
+        img = self._load_asset(asid, self.side, th)
+        if img is None:
+            return False
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return False
+        self._art_ref = img
+        self.create_image(max(w, img.width()) // 2, h // 2, image=img)
+        self._fit_h = h
+        return True
 
     def _load_art(self, art_id: str, theme: str):
         """Картинка задней панели модели (PNG, без PIL — Tk читает PNG), ~230px."""
@@ -2158,7 +2233,21 @@ class PhoneVisual(ctk.CTkCanvas):
             return
         c.configure(width=W, height=H, bg=ACCENT_SOFT[i])
 
-        # Если подключена известная модель — показать её векторную картинку из каталога.
+        # Если подключена известная модель — показать её реалистичный iActivator-арт
+        # (перёд/зад, цвет устройства). Это приоритетнее старого ч/б каталога.
+        self._has_asset = False
+        if self.connected and phone_asset_id(self.product):
+            dh = int(round(self._ASSET_H * s))
+            dw = max(1, round(dh * 0.52))            # телефон узкий (≈1:2)
+            probe = self._load_asset(phone_asset_id(self.product), self.side, dh)
+            if probe is not None:
+                self._has_asset = True
+                c.configure(width=dw, height=dh)     # запрашиваем просторный слот
+                ah = self.winfo_height()
+                self._render_asset(self.winfo_width() or dw, ah if ah > 4 else dh)
+                return
+
+        # Запасной путь: прежняя векторная картинка из каталога (ч/б, по теме).
         if self.connected:
             aid = phone_art_id(self.product)
             img = self._load_art(aid, "light" if i == 0 else "dark") if aid else None

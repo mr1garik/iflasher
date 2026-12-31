@@ -71,3 +71,44 @@ def phone_art_id(product_type: Optional[str]) -> Optional[str]:
     if "5" in n:
         return "iphone-5"
     return None
+
+
+def phone_asset_id(product_type: Optional[str]) -> Optional[str]:
+    """Папка iActivator-вектора для модели (точнее, чем phone_art_id): есть перёд и зад.
+
+    Будущие модели (17/18), которых нет в наборе, сводим к ближайшему существующему.
+    """
+    if not product_type:
+        return None
+    n = model_name(product_type)
+    pro = "Pro" in n
+    # будущие линейки — ближайший доступный вектор
+    if "18" in n or "17" in n:
+        return "iphone_16_pro" if pro else "iphone_16"
+    if "16" in n:
+        if "16e" in n:
+            return "iphone_8_se2_se3"      # 16e — компактный корпус в духе SE
+        return "iphone_16_pro" if pro else "iphone_16"
+    if "15" in n or "Air" in n:
+        return "iphone_15_pro" if pro else "iphone_15"
+    if "14" in n:
+        return "iphone_14_pro" if pro else "iphone_13_14"
+    if "13" in n:
+        return "iphone_13_pro" if pro else "iphone_13_14"
+    if "12" in n:
+        return "iphone_12_pro" if pro else "iphone_12"
+    if "11" in n:
+        return "iphone_11_pro" if pro else "iphone_11"
+    if "XR" in n:
+        return "iphone_xr"
+    if "XS" in n or "iPhone X" in n:
+        return "iphone_x_xs"
+    if "8" in n or "SE (2" in n or "SE (3" in n:
+        return "iphone_8_se2_se3"
+    if "7" in n:
+        return "iphone_7_7plus"
+    if "6" in n:
+        return "iphone_6_6s"
+    if "5" in n or "SE (1" in n or "SE (п" in n:
+        return "iphone_5_5s_se1"
+    return None
