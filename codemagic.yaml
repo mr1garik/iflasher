@@ -26,16 +26,22 @@ workflows:
         script: |
           export ARCH=arm64
           ./packaging/build-tools.sh bin/macos
-      - name: Python 3.12 и зависимости
+      - name: Python 3.12 и зависимости (с Tk)
         script: |
-          # В образах Codemagic есть pyenv; берём 3.12 (как в GitHub-сборке).
-          pyenv install -s 3.12
-          pyenv global 3.12
+          # Берём Python из Homebrew ВМЕСТЕ с python-tk: приложение на Tkinter,
+          # а python от pyenv на этом образе собран без модуля _tkinter — из-за
+          # чего падает хук tkinterdnd2 на этапе анализа PyInstaller.
+          brew install python@3.12 python-tk@3.12 || brew install python-tk@3.12 || true
+          PY="$(brew --prefix python@3.12)/bin/python3.12"
+          "$PY" -m venv .venv
+          source .venv/bin/activate
           python --version
+          python -c "import tkinter; print('Tk', tkinter.TkVersion)"
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
       - name: Сборка приложения (PyInstaller)
         script: |
+          source .venv/bin/activate
           pyinstaller --noconfirm --windowed --name iFlasher --target-arch arm64 \
             --osx-bundle-identifier io.github.iflasher \
             --icon iflasher/assets/icon.icns \
@@ -47,6 +53,7 @@ workflows:
             --add-data "iflasher/assets:iflasher/assets" packaging/launch.py
       - name: Версия в Info.plist
         script: |
+          source .venv/bin/activate
           V=$(python -c "import re;print(re.search(r'__version__ = \"([^\"]+)\"', open('iflasher/__init__.py').read()).group(1))")
           PL=dist/iFlasher.app/Contents/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $V" "$PL" \
