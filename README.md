@@ -13,6 +13,10 @@
 
 </div>
 
+<p align="center"><a href="https://github.com/mr1garik/iflasher/stargazers"><img src="https://img.shields.io/github/stars/mr1garik/iflasher?style=social" alt="GitHub stars"></a></p>
+
+> ⭐ **Если программа помогает в работе, поставьте звезду — так её быстрее найдут другие мастерские.** Другие проекты автора: [iOS Panic Reader](https://github.com/mr1garik/ios-panic-reader) · [iActivator](https://github.com/mr1garik/iActivator) · [Vault](https://github.com/mr1garik/vault)
+
 ## ⬇️ Скачать
 
 Готовые установщики — на странице **[релизов](https://github.com/mr1garik/iflasher/releases/latest)**:
