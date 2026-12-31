@@ -2147,7 +2147,7 @@ class PhoneVisual(ctk.CTkCanvas):
             return
         self._render_asset(ev.width, ev.height)
 
-    _ASSET_H = 196   # желаемая высота телефона в карточке (просторное окно)
+    _ASSET_H = 248   # желаемая высота телефона в карточке (просторное окно)
 
     def _load_asset(self, asset_id: str, side: str, target_h: int):
         """Реалистичный iActivator-арт модели (PNG, сторона back/front).
@@ -2381,21 +2381,21 @@ class DevicePage(ctk.CTkFrame):
         # телефон — по центру верхней части, описание и кнопки — внизу карточки
         hero.grid_rowconfigure(0, weight=1)
         self.phone = PhoneVisual(hero)
-        self.phone.grid(row=0, column=0, pady=(18, 10))
+        self.phone.grid(row=0, column=0, sticky="nsew", pady=(12, 6))
         self.name = ctk.CTkLabel(hero, text=tr("Нет устройства", "No device"), font=font(18, True), text_color=TEXT)
         self.name.grid(row=1, column=0, padx=16)
         self.model = ctk.CTkLabel(hero, text="", font=font(12), text_color=MUTED)
-        self.model.grid(row=2, column=0, padx=16, pady=(2, 10))
+        self.model.grid(row=2, column=0, padx=16, pady=(2, 8))
         self.badges = ctk.CTkFrame(hero, fg_color="transparent")
-        self.badges.grid(row=3, column=0, pady=(0, 12))
+        self.badges.grid(row=3, column=0, pady=(0, 8))
         # полоса заполнения памяти (внутри карточки телефона)
         self.storage = ctk.CTkFrame(hero, fg_color="transparent")
-        self.storage.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 10))
+        self.storage.grid(row=4, column=0, sticky="ew", padx=16, pady=(0, 8))
         self.storage.grid_columnconfigure(0, weight=1)
         self.storage_lbl = ctk.CTkLabel(self.storage, text="", font=font(11, True), text_color=TEXT, anchor="center")
         self.storage_lbl.grid(row=0, column=0)
-        self.storage_ring = Ring(self.storage, 104)
-        self.storage_ring.grid(row=1, column=0, pady=(4, 2))
+        self.storage_ring = Ring(self.storage, 92)
+        self.storage_ring.grid(row=1, column=0, pady=(3, 2))
         self.storage_sub = ctk.CTkLabel(self.storage, text="", font=font(10), text_color=MUTED,
                                         anchor="center", justify="center")
         self.storage_sub.grid(row=2, column=0)
