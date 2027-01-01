@@ -199,7 +199,10 @@ jobs:
 
   linux:
     needs: [version, test]
-    runs-on: ubuntu-latest
+    # Старый образ намеренно: даёт glibc 2.35, поэтому бинарник (и вшитый Tcl/Tk)
+    # запускается на большинстве дистрибутивов. На ubuntu-latest сборка тянет
+    # слишком новый glibc и падает у пользователей (GLIBC_2.4x not found).
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
